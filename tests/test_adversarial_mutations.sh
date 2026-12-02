@@ -214,6 +214,12 @@ MUTATIONS=$(cat <<'TABLE'
 ### test_home_directory_on_the_host_is_refused
 ---     s+="if [ -n \"\$_iohit\" ]; then
 +++     s+="if false; then
+### test_cleanup_does_not_wait_on_the_account_server
+---     s+="_iohit=''; _ioh=\$(cd 2>/dev/null && pwd -P) || _ioh=''; "
++++     s+="_iohit=\$( { (cd && pwd -P); { getent passwd 2>/dev/null || cat /etc/passwd 2>/dev/null; } | awk -F: '{print \$6}'; } | while IFS= read -r _ioh; do [ -n \"\$_ioh\" ] || continue; _ior=\$(cd -- \"\$_ioh\" 2>/dev/null && pwd -P) || _ior=\$_ioh; case \"\$_ior/\" in \"\$_ioreal\"/*) printf '%s\\n' \"\$_ioh\"; break ;; esac; done); _ioh=''; "
+### test_all_ends_without_waiting_on_the_account_server
+---     s+="_iohit=''; _ioh=\$(cd 2>/dev/null && pwd -P) || _ioh=''; "
++++     s+="_iohit=\$( { (cd && pwd -P); { getent passwd 2>/dev/null || cat /etc/passwd 2>/dev/null; } | awk -F: '{print \$6}'; } | while IFS= read -r _ioh; do [ -n \"\$_ioh\" ] || continue; _ior=\$(cd -- \"\$_ioh\" 2>/dev/null && pwd -P) || _ior=\$_ioh; case \"\$_ior/\" in \"\$_ioreal\"/*) printf '%s\\n' \"\$_ioh\"; break ;; esac; done); _ioh=''; "
 ### test_dir_holding_a_file_the_tool_did_not_write_is_refused
 ---     s+="if [ -n \"\$_ioforeign\" ]; then
 +++     s+="if false; then

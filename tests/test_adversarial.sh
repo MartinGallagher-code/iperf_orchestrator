@@ -853,6 +853,64 @@ test_clean_removes_the_tools_own_files_and_the_dir() {
     [ ! -e "$REMOTE_DIR" ] || { echo "REMOTE_DIR survived: $(ls -A "$REMOTE_DIR")" >&2; return 1; }
 }
 
+# ---- Cleanup looks up no other account (shared_tools IO-013) ---------------
+
+# A host whose accounts come from a directory server (LDAP, AD, NIS):
+# getent passwd lists every account, slowly, or never answers. From 2.8.0
+# to 2.13.1 the removal listed them all and entered each home first, so
+# cleanup waited on the server, and on a real fleet it hung. This stand-in
+# getent, on the hosts' PATH only, records every call and then takes 20 s.
+# Both tests below fail on 2.13.1.
+slow_account_server() {
+    local d="$TEST_TMPDIR/slow-getent"
+    mkdir -p "$d"
+    cat > "$d/getent" <<EOF
+#!/bin/sh
+echo "\$*" >> '$TEST_TMPDIR/getent.calls'
+sleep 20
+EOF
+    chmod +x "$d/getent"
+    : > "$TEST_TMPDIR/getent.calls"
+    SANDBOX_HOST_PATH="$d:$PATH"
+    export SANDBOX_HOST_PATH
+}
+
+assert_no_account_lookup() {
+    [ ! -s "$TEST_TMPDIR/getent.calls" ] && return 0
+    printf 'a host looked up accounts during %s: getent %s\n' "$1" "$(cat "$TEST_TMPDIR/getent.calls")" >&2
+    return 1
+}
+
+# One host, so no second host can race it for the shared REMOTE_DIR.
+test_cleanup_does_not_wait_on_the_account_server() {
+    sandbox_two_hosts h1
+    slow_account_server
+    local cmd start took
+    for cmd in "cleanup --yes" "clean --yes"; do
+        mkdir -p "$REMOTE_DIR" && chmod 0700 "$REMOTE_DIR"
+        touch "$REMOTE_DIR/cpu_h1_x.log" "$REMOTE_DIR/iperf_run_h1_x.status"
+        start=$SECONDS
+        orch $cmd
+        took=$((SECONDS - start))
+        assert_status 0 "$RUN_RC" "($cmd)" || return 1
+        [ ! -e "$REMOTE_DIR" ] || { echo "$cmd left REMOTE_DIR: $(ls -A "$REMOTE_DIR")" >&2; return 1; }
+        assert_no_account_lookup "$cmd" || return 1
+        [ "$took" -lt 15 ] || { echo "$cmd took $took s" >&2; return 1; }
+    done
+}
+
+# The owner's case: the cleanup at the end of a whole run. --keep-going:
+# without numpy/matplotlib (the Python 3.6 job) a later step fails, and
+# this must still reach the cleanup at the end.
+test_all_ends_without_waiting_on_the_account_server() {
+    sandbox_two_hosts h1 h2
+    slow_account_server
+    orch --start-delay 0 --duration 1 --run-id io13 all --keep-going
+    assert_contains "$RUN_OUT" "Pipeline complete" || return 1
+    [ ! -e "$REMOTE_DIR" ] || { echo "all left REMOTE_DIR: $(ls -A "$REMOTE_DIR")" >&2; return 1; }
+    assert_no_account_lookup all || return 1
+}
+
 # ---- Exactly this run's files (shared_tools IO-009) ------------------------
 
 # Run 'tuned_baseline' shares REMOTE_DIR with run 'baseline'. Its file names
@@ -1111,6 +1169,8 @@ ADV_TESTS=(
     test_dir_holding_a_file_the_tool_did_not_write_is_refused
     test_clean_without_yes_is_refused_off_a_terminal
     test_clean_removes_the_tools_own_files_and_the_dir
+    test_cleanup_does_not_wait_on_the_account_server
+    test_all_ends_without_waiting_on_the_account_server
     test_distribute_leaves_a_longer_run_ids_files_alone
     test_collect_takes_only_this_runs_logs
     test_collect_drops_another_runs_log_from_a_hostile_tarball
