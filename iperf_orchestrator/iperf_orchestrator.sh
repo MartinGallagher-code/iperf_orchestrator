@@ -50,7 +50,7 @@ PROG="${IPERF_ORCH_PROG:-$0}"
 
 # Reported by --version / the version subcommand. Keep in sync with the
 # version in pyproject.toml and iperf_orchestrator/__init__.py.
-ORCH_VERSION="2.13.1"
+ORCH_VERSION="2.13.2"
 # Copyright holder and license, mirroring the file header, LICENSE, and
 # pyproject.toml. --version prints these in the conventional GNU layout:
 # program + version on line 1 (so scripts can still parse it), then the
@@ -713,9 +713,9 @@ _remote_dir_guard() {
 # _remote_dir_remove HOST  prints the POSIX sh snippet that does the removal
 #   on the host, after _remote_dir_guard (a real directory, owned by the SSH
 #   user, not writable by others). It refuses, removing nothing, when the
-#   directory is (or holds) the SSH user's own home or any home directory in
-#   the host's password database, or when it holds anything the tool does
-#   not write there: only the names below, as plain files or symlinks. Then
+#   directory is (or holds) the SSH user's own home, or when it holds
+#   anything the tool does not write there: only the names below, as plain
+#   files or symlinks. It looks up no other account (IO-013). Then
 #   it removes those files and the directory itself (rmdir: nothing else
 #   could have been in it). A REMOTE_DIR that does not exist is left alone.
 #------------------------------------------------------------------------------
@@ -784,12 +784,15 @@ _remote_dir_remove() {
     # pwd -P then '.', so a trailing newline in the path survives \$(...).
     s+="_ioreal=\$(cd -- \"\$_iod\" 2>/dev/null && { pwd -P; echo .; }) || { echo \"ERROR: $hq: cannot enter REMOTE_DIR \$_iod; nothing removed\" >&2; exit 1; }; _ioreal=\${_ioreal%?}; _ioreal=\${_ioreal%?}; "
     s+="[ \"\$_ioreal\" != / ] || { echo \"ERROR: $hq: REMOTE_DIR \$_iod is the root directory; nothing removed\" >&2; exit 1; }; "
-    # Every home this host knows: the SSH user's own, then the password
-    # database (getent where there is one). Refuse the dir if one of them
-    # is the dir itself or lies inside it.
-    s+="_iohit=\$( { (cd && pwd -P); { getent passwd 2>/dev/null || cat /etc/passwd 2>/dev/null; } | awk -F: '{print \$6}'; } | while IFS= read -r _ioh; do "
-    s+="[ -n \"\$_ioh\" ] || continue; _ior=\$(cd -- \"\$_ioh\" 2>/dev/null && pwd -P) || _ior=\$_ioh; "
-    s+="case \"\$_ior/\" in \"\$_ioreal\"/*) printf '%s\\n' \"\$_ioh\"; break ;; esac; done); "
+    # The SSH user's own home (the \$HOME sshd set, so no account lookup):
+    # refuse the dir if it is that home or holds it. No other account is
+    # looked at (IO-013): listing every account (getent passwd) and entering
+    # every home could take minutes, or never end, on a host whose accounts
+    # come from LDAP or whose homes are automounted. Another user's home is
+    # still refused: the guard above needs the dir to be the SSH user's, and
+    # a home holds files the tool does not write (the check below).
+    s+="_iohit=''; _ioh=\$(cd 2>/dev/null && pwd -P) || _ioh=''; "
+    s+="if [ -n \"\$_ioh\" ]; then case \"\$_ioh/\" in \"\$_ioreal\"/*) _iohit=\$_ioh ;; esac; fi; "
     s+="if [ -n \"\$_iohit\" ]; then echo \"ERROR: $hq: REMOTE_DIR \$_iod is, or holds, the home directory \$_iohit; refusing to delete it (nothing removed)\" >&2; exit 1; fi; "
     # A daemon start-servers started from here and still running would be
     # left with no pid file, and stop-servers stops nothing else (IO-006).
@@ -1571,8 +1574,8 @@ GLOBAL FLAGS (override env vars; both --flag value and --flag=value work):
                                dir, ~..., a '..' component, '.', a home dir
                                (.../home/USER, .../Users/USER, /root) or this
                                machine's \$HOME or above. Refused on a host: its
-                               SSH user's home or any passwd home (or a dir above
-                               one), or a dir holding any other file.
+                               SSH user's home (or a dir above it), or a dir
+                               holding any other file.
                                Before writing to it or running from it, each host
                                checks it is a real directory (not a symlink), owned
                                by the SSH user and not writable by group or others,

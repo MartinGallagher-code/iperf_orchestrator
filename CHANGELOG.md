@@ -4,6 +4,50 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.13.2] - 2026-12-02
+
+Cleanup no longer hangs on hosts whose accounts come from a directory
+server (shared_tools ticket IO-013; the owner chose to drop the scan).
+
+### Fixed
+
+- **`cleanup`, `clean` and the end of `all` and `run` no longer look up
+  every account on each host.** Since 2.8.0 (IO-004), before deleting
+  anything the removal listed every account in the host's password
+  database (`getent passwd`, or `/etc/passwd`) and entered each one's home
+  directory, to refuse a `REMOTE_DIR` that is or holds a home. On a host
+  whose accounts come from LDAP, Active Directory, SSSD or NIS, that list
+  can be long, slow, or never come; each `cd` into an automounted home
+  mounts it, and on a slow file server can block indefinitely. Nothing
+  put a time limit on it, so cleanup hung, with nothing printed. Run by
+  hand against a stand-in `getent`, it took 6.8 s for 20,000 accounts on
+  a local disk, and never finished when `getent` did not answer.
+- **What is still refused on the host is unchanged in practice:** a
+  `REMOTE_DIR` that is, or holds, the SSH user's own home (found with
+  `cd && pwd -P`, which looks nothing up); one that fails the ownership
+  checks (IO-003); one holding any file the tool does not write, which
+  every real home directory does (dotfiles, `.ssh`), so another user's
+  home is still refused; and one whose iperf daemon is still running. The
+  checks made on this machine before any host is contacted (an empty
+  value, `/`, a top-level directory, `~`, `..`, `.`, a home-shaped path
+  such as `/home/<user>`, and this machine's `$HOME`) are unchanged.
+  **Given up:** a directory that is another account's home, sits
+  somewhere unusual (`/var/lib/<service>`), is owned by the SSH user, and
+  holds nothing but files with the tool's names.
+- The README ("Shared-FS safety") and `--help-advanced` (`--remote-dir`)
+  say so.
+
+### Tests
+
+- `tests/test_adversarial.sh`: two new tests run with a stand-in
+  `getent`, on the hosts' PATH only, that records each call and then takes
+  20 s. `cleanup --yes` and `clean --yes` finish in under 15 s and remove
+  the directory, and `all` reaches "Pipeline complete" with it gone; no
+  host calls `getent`. Both fail on 2.13.1.
+- `tests/test_adversarial_mutations.sh` puts the scan back for each
+  (2 new mutations); the IO-004 home-directory test and its mutation
+  still pass unchanged.
+
 ## [2.13.1] - 2026-11-17
 
 CI only; the tool is unchanged (shared_tools ticket IO-012).
