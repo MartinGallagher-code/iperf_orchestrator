@@ -61,9 +61,44 @@ test_start_servers_fails_when_the_port_is_taken() {
     orch start-servers
     assert_status 1 "$RUN_RC" "start-servers with h1's port taken: $RUN_OUT" || return 1
     assert_contains "$RUN_OUT" "h1: iperf -s is not listening on port 5001 (its log: listener bind failed: Address already in use)" || return 1
+    # A taken port still gets the advice about it (IO-021).
+    assert_contains "$RUN_OUT" "If the port is taken, stop what holds it or pick another --port" || return 1
+    assert_contains "$RUN_OUT" "stop it by hand (pkill -f '^iperf -p 5001 ')" || return 1
     assert_contains "$RUN_OUT" "start-servers: 1 failure(s) (h1)" || return 1
     [ ! -e "$(pidfile h1)" ] || { echo "h1 kept a pid file for a daemon that never listened" >&2; return 1; }
     [ -s "$(pidfile h2)" ] || { echo "h2 should have started and recorded its daemon" >&2; return 1; }
+}
+
+# A host with no iperf, or with iperf3 under its name, is told so; any other
+# failure quotes the daemon's log and names it. None of them gets the advice
+# about a taken port, or the pkill line (IO-021).
+test_start_servers_says_what_is_wrong_with_iperf() {
+    sandbox_two_hosts
+    local err
+    rm -f "$SANDBOX_BIN/iperf"
+    SANDBOX_HOST_PATH=$(path_without iperf)
+    export SANDBOX_HOST_PATH
+    orch start-servers
+    assert_status 1 "$RUN_RC" "start-servers with no iperf: $RUN_OUT" || return 1
+    err=$(printf '%s\n' "$RUN_OUT" | grep 'ERROR: h1: ')
+    assert_contains "$err" "h1: iperf2 is not installed (no iperf command on this host's PATH)" "$RUN_OUT" || return 1
+    assert_not_contains "$err" "If the port is taken" || return 1
+    assert_not_contains "$err" "pkill" || return 1
+    unset SANDBOX_HOST_PATH
+    # iperf3 under iperf's name.
+    printf '#!/bin/sh\ncase "$*" in *-v*) echo "iperf 3.9 (cJSON 1.7.13)" ;; *) echo "iperf3: parameter error" >&2; exit 1 ;; esac\n' > "$SANDBOX_BIN/iperf"
+    chmod +x "$SANDBOX_BIN/iperf"
+    orch start-servers
+    err=$(printf '%s\n' "$RUN_OUT" | grep 'ERROR: h1: ')
+    assert_contains "$err" "h1: the iperf on this host is iperf3, not iperf2 (iperf -v: iperf 3.9 (cJSON 1.7.13))" "$RUN_OUT" || return 1
+    assert_not_contains "$err" "If the port is taken" || return 1
+    # An iperf2 whose daemon fails for another reason.
+    printf '#!/bin/sh\ncase "$*" in *-v*) echo "iperf version 2.1.9 (sandbox) pthreads" >&2 ;; *) echo "listener: something else went wrong" >&2; exit 1 ;; esac\n' > "$SANDBOX_BIN/iperf"
+    orch start-servers
+    err=$(printf '%s\n' "$RUN_OUT" | grep 'ERROR: h1: ')
+    assert_contains "$err" "h1: iperf -s is not listening on port 5001 (its log: listener: something else went wrong); the daemon's log on the host is $REMOTE_DIR/iperf_daemon_h1_5001.log" "$RUN_OUT" || return 1
+    assert_not_contains "$err" "If the port is taken" || return 1
+    assert_not_contains "$err" "pkill" || return 1
 }
 
 test_check_servers_reports_only_its_daemon_on_its_port() {
@@ -289,6 +324,7 @@ test_a_plan_carries_allow_shared_remote_dir() {
 OWN_TESTS=(
     test_stop_leaves_an_operators_daemon_on_the_same_port
     test_start_servers_fails_when_the_port_is_taken
+    test_start_servers_says_what_is_wrong_with_iperf
     test_check_servers_reports_only_its_daemon_on_its_port
     test_check_servers_says_unreachable_not_stopped
     test_start_servers_records_and_stop_servers_stops_its_daemon

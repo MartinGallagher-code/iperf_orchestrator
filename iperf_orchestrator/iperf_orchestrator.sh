@@ -2335,6 +2335,18 @@ if [ -f "$_iopf" ]; then
     fi
     rm -f -- "$_iopf"
 fi
+# A host with no iperf, or with iperf3 under iperf's name, is told so
+# (IO-021), rather than left to read it from the daemon's log beside advice
+# about the port.
+command -v iperf >/dev/null 2>&1 \
+    || { echo "ERROR: $_iohost: iperf2 is not installed (no iperf command on this host's PATH)" >&2; exit 1; }
+_iover=$(iperf -v 2>&1 | head -n 1)
+case "$_iover" in
+    "iperf 3"*|iperf3*) echo "ERROR: $_iohost: the iperf on this host is iperf3, not iperf2 (iperf -v: $_iover); install iperf2" >&2; exit 1 ;;
+esac
+# The log is appended to: what this start writes begins after line $_ion.
+_ion=0
+[ -f "$_iolf" ] && _ion=$(wc -l < "$_iolf")
 ( trap '' HUP; exec iperf -p "$_ioport" $BIND_FLAG -s ) </dev/null >>"$_iolf" 2>&1 &
 _iop=$!
 echo "$_iop" > "$_iopf"
@@ -2354,8 +2366,15 @@ done
 if [ -z "$_ioup" ]; then
     kill "$_iop" 2>/dev/null || true
     rm -f -- "$_iopf"
-    _iolast=$(tail -n 1 "$_iolf" 2>/dev/null || true)
-    echo "ERROR: $_iohost: iperf -s is not listening on port $_ioport${_iolast:+ (its log: $_iolast)}. If the port is taken, stop what holds it or pick another --port. A daemon an iperf-orchestrator before 2.13.0 started has no pid file, and stop-servers leaves it alone: stop it by hand (pkill -f '^iperf -p $_ioport ')." >&2
+    _iolog=$(tail -n "+$((_ion + 1))" "$_iolf" 2>/dev/null || true)
+    _iolast=$(printf '%s\n' "$_iolog" | tail -n 1)
+    # The port advice only when this start's log shows the port is taken
+    # (IO-021); any other cause names the log to look in.
+    if printf '%s\n' "$_iolog" | grep -qiE 'bind failed|address already in use'; then
+        echo "ERROR: $_iohost: iperf -s is not listening on port $_ioport${_iolast:+ (its log: $_iolast)}. If the port is taken, stop what holds it or pick another --port. A daemon an iperf-orchestrator before 2.13.0 started has no pid file, and stop-servers leaves it alone: stop it by hand (pkill -f '^iperf -p $_ioport ')." >&2
+    else
+        echo "ERROR: $_iohost: iperf -s is not listening on port $_ioport${_iolast:+ (its log: $_iolast)}; the daemon's log on the host is $_iod/$_iolf" >&2
+    fi
     exit 1
 fi
 echo "$_iohost: the iperf daemon is listening on port $_ioport (pid $_iop)"
