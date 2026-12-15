@@ -287,8 +287,9 @@ holds nothing but this tool's files: see **Shared-FS safety**). So `clean`,
 `ssh_user=`, `allow_shared_remote_dir=` and the host list came from the plan,
 and which plan:
 `... (remote_dir=, ssh_user= and the host list from the plan
-./iperf_plan.conf)`. A setting you gave as a flag is not attributed to the
-plan. `status` prints the plan it loaded. `--test-timeout`, `--single-server`, `--python`,
+./iperf_plan.conf)`. A setting you gave as a flag (`--remote-dir`,
+`--ssh-user`, `--servers`) is not attributed to the plan, even when it gives
+the plan's own value (up to 2.13.2 such a flag was put down to the plan). `status` prints the plan it loaded. `--test-timeout`, `--single-server`, `--python`,
 `--run-id` and the `--overlay-*` flags are per-run choices, not plan
 settings: pass them (or their environment variables) each time.
 

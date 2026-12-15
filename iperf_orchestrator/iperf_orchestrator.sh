@@ -242,10 +242,12 @@ _plan_name() {
 
 # _plan_gave VAR: true when VAR still holds the value the plan gave it (a
 # flag given after the plan was read replaces it, and then it is not the
-# plan's).
+# plan's). A flag that records itself with _flag_set (--remote-dir,
+# --ssh-user, --servers, ...) is not the plan's even when it gives the
+# plan's own value (shared_tools IO-044).
 _plan_gave() {
     local g="_PLAN_GAVE_$1"
-    [ -n "${!g+x}" ] && [ "${!1-}" = "${!g}" ]
+    [ -n "${!g+x}" ] && [ "${!1-}" = "${!g}" ] && ! _flag_gave "$1"
 }
 
 # _plan_src VAR KEY: " / KEY= in the plan ./iperf_plan.conf" when VAR
@@ -267,7 +269,8 @@ _plan_origin() {
     _plan_gave REMOTE_DIR && parts+=("remote_dir=")
     _plan_gave SSH_USER && parts+=("ssh_user=")
     _plan_gave IPERF_ALLOW_SHARED_REMOTE_DIR && parts+=("allow_shared_remote_dir=")
-    if [ -n "${_PLAN_GAVE_IPERF_SERVERS+x}" ] && [ "$SERVER_LIST_FILE" = "$_PLAN_GAVE_IPERF_SERVERS" ]; then
+    if [ -n "${_PLAN_GAVE_IPERF_SERVERS+x}" ] && [ "$SERVER_LIST_FILE" = "$_PLAN_GAVE_IPERF_SERVERS" ] \
+       && ! _flag_gave IPERF_SERVERS; then
         parts+=("the host list")
     fi
     case ${#parts[@]} in
@@ -297,13 +300,17 @@ fi
 # gen writes ssh_jobs=, start_delay= and output= only when someone set them
 # (shared_tools IO-026), not for their built-in defaults: _GIVEN lists those
 # the environment or the plan set, before the defaults below fill in the
-# rest, and a flag adds its own with _flag_set.
+# rest, and a flag adds its own with _flag_set, which also lists it in
+# _FLAG_SET: a setting a flag gave is never the plan's (_plan_gave).
 _GIVEN=" "
+_FLAG_SET=" "
 for _v in IPERF_SSH_JOBS START_DELAY RESULTS_BASE IPERF_ALLOW_SHARED_REMOTE_DIR; do
     [ -n "${!_v:-}" ] && _GIVEN+="$_v "
 done
 unset _v
-_flag_set() { _GIVEN+="$1 "; }
+_flag_set() { _GIVEN+="$1 "; _FLAG_SET+="$1 "; }
+# _flag_gave VAR: true when a flag set VAR.
+_flag_gave() { case "${_FLAG_SET:-}" in *" $1 "*) return 0 ;; esac; return 1; }
 # _given VAR: true when the environment, the plan or a flag set VAR.
 _given() { case "$_GIVEN" in *" $1 "*) return 0 ;; esac; return 1; }
 # The installed command (cli.py) runs this script from site-packages and
@@ -482,8 +489,8 @@ while [ $# -gt 0 ]; do
         --bind=*)        IPERF_BIND="${1#*=}"; shift ;;
         --server-bind)   _flag_need "$1" "${2:-}"; IPERF_SERVER_BIND="$2"; shift 2 ;;
         --server-bind=*) IPERF_SERVER_BIND="${1#*=}"; shift ;;
-        --ssh-user|-u)   _flag_need "$1" "${2:-}"; SSH_USER="$2"; shift 2 ;;
-        --ssh-user=*)    SSH_USER="${1#*=}"; shift ;;
+        --ssh-user|-u)   _flag_need "$1" "${2:-}"; SSH_USER="$2"; _flag_set SSH_USER; shift 2 ;;
+        --ssh-user=*)    SSH_USER="${1#*=}"; _flag_set SSH_USER; shift ;;
         --output|-o)     _flag_need "$1" "${2:-}"; RESULTS_BASE="$2"; _flag_set RESULTS_BASE; shift 2 ;;
         --output=*)      RESULTS_BASE="${1#*=}"; _flag_set RESULTS_BASE; shift ;;
         -o=*)            RESULTS_BASE="${1#*=}"; _flag_set RESULTS_BASE; shift ;;
@@ -493,11 +500,11 @@ while [ $# -gt 0 ]; do
         # before the other flags so its values lose to them); just skip it.
         --plan)          _flag_need "$1" "${2:-}"; shift 2 ;;
         --plan=*)        shift ;;
-        --servers|-s)    _flag_need "$1" "${2:-}"; SERVER_LIST_FILE="$2"; shift 2 ;;
-        --servers=*)     SERVER_LIST_FILE="${1#*=}"; shift ;;
-        -s=*)            SERVER_LIST_FILE="${1#*=}"; shift ;;
-        --remote-dir)    _flag_need "$1" "${2:-}"; REMOTE_DIR="$2"; shift 2 ;;
-        --remote-dir=*)  REMOTE_DIR="${1#*=}"; shift ;;
+        --servers|-s)    _flag_need "$1" "${2:-}"; SERVER_LIST_FILE="$2"; _flag_set IPERF_SERVERS; shift 2 ;;
+        --servers=*)     SERVER_LIST_FILE="${1#*=}"; _flag_set IPERF_SERVERS; shift ;;
+        -s=*)            SERVER_LIST_FILE="${1#*=}"; _flag_set IPERF_SERVERS; shift ;;
+        --remote-dir)    _flag_need "$1" "${2:-}"; REMOTE_DIR="$2"; _flag_set REMOTE_DIR; shift 2 ;;
+        --remote-dir=*)  REMOTE_DIR="${1#*=}"; _flag_set REMOTE_DIR; shift ;;
         --allow-shared-remote-dir) IPERF_ALLOW_SHARED_REMOTE_DIR=1; _flag_set IPERF_ALLOW_SHARED_REMOTE_DIR; shift ;;
         --python)        _flag_need "$1" "${2:-}"; PYTHON_BIN="$2"; shift 2 ;;
         --python=*)      PYTHON_BIN="${1#*=}"; shift ;;
