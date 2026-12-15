@@ -2813,7 +2813,9 @@ echo "\$(date '+%F %T') START \$SOURCE -> \${run_targets[*]}" >> "\$STATUS_FILE"
 # made deliberately distinguishable from mpstat's so the parser can tell
 # them apart. We always prepend a "# host=<original>" line so the parser
 # knows the unsanitized hostname even if the on-disk filename was
-# rewritten.
+# rewritten. Each run of this script adds its samples to the log, header
+# and all: in sequential-pair it runs once per target, and every round's
+# samples are kept (IO-054). distribute-scripts starts the log afresh.
 SAMPLE_DURATION=\$(( DURATION + $CPU_SAMPLE_TAIL ))
 cpu_log="cpu_\${SOURCE_SAFE}_\${RUN_ID}.log"
 cpu_pid=""
@@ -2830,7 +2832,7 @@ cpu_pid=""
             sleep 1
         done
     fi
-} > "\$cpu_log" 2>&1 &
+} >> "\$cpu_log" 2>&1 &
 cpu_pid=\$!
 
 # Even hosts with no client work still receive inbound traffic from their
@@ -2960,15 +2962,18 @@ _worker_distribute_script() {
     # Only delete files belonging to this run-id so prior runs sharing
     # the same $REMOTE_DIR aren't collateral damage. The run id is quoted
     # as well: a '*' or a space in it must not widen what rm matches.
-    local rd h statuses=""
+    local rd h statuses="" cpus=""
     _sqin_to rd "$REMOTE_DIR"
     # This run's test logs, by _iorunlog (IO-009), and each listed host's
     # status file by its exact name: not iperf_run_*_<run-id>.status,
-    # which also matches a run whose id ends in _<run-id>.
+    # which also matches a run whose id ends in _<run-id>. Its CPU log
+    # too, by name: each run of the script adds to it (IO-054), so an
+    # earlier attempt at this run must not leave its samples there.
     while IFS= read -r h; do
         [ -n "$h" ] && statuses+=" $(_shq "iperf_run_$(_sanitize_host "$h")_${RUN_ID}.status")"
+        [ -n "$h" ] && cpus+=" $(_shq "cpu_$(_sanitize_host "$h")_${RUN_ID}.log")"
     done < <(read_servers)
-    local clean_run="( cd '$rd' && $(_run_log_pred)for _iof in iperf_test_*.log; do _iorunlog \"\$_iof\" && rm -f -- \"\$_iof\"; done; rm -f --$statuses ); "
+    local clean_run="( cd '$rd' && $(_run_log_pred)for _iof in iperf_test_*.log; do _iorunlog \"\$_iof\" && rm -f -- \"\$_iof\"; done; rm -f --$statuses$cpus ); "
     # The script goes to a temp name first and is then renamed over the
     # real one, after rm -f has removed whatever stood there: a symlink
     # planted at the run script's name is replaced, never followed (a
@@ -3130,6 +3135,12 @@ cmd_run_tests() {
     local n_hosts; n_hosts=$(read_servers | wc -l)
     [ "$n_hosts" -ge 2 ] || die "run-tests needs at least 2 hosts (got $n_hosts)"
     log "Mode: $mode  Run ID: $RUN_ID"
+    # Rounds add to their hosts' run logs (IO-054): start this run's empty.
+    if [ "$mode" != rolling ]; then
+        while IFS= read -r h; do
+            [ -n "$h" ] && : > "$LOGS_DIR/run_$(_sanitize_host "$h").log"
+        done < <(read_servers)
+    fi
 
     case "$mode" in
         parallel)         _run_one_round "$(( $(date +%s) + START_DELAY ))" "" ;;
@@ -3388,10 +3399,20 @@ _run_one_round() {
         local script="$REMOTE_DIR/run_iperf_${safe}_${RUN_ID}.sh"
         local arg=""
         [ -n "$target" ] && arg=" $(_shq "$target")"
+        # A round given a target (sequential-pair runs a host once per
+        # target; --single-server's one round has one too) adds its
+        # session to the host's run log under a line naming the round, so
+        # every round's output is kept (IO-054); cmd_run_tests starts the
+        # run logs empty.
+        if [ -n "$target" ]; then
+            printf '=== %s %s -> %s ===\n' "$(ts)" "$src" "$target" >> "$hostlog"
+        else
+            : > "$hostlog"
+        fi
         # REMOTE_DIR is checked again right before its script runs as the
         # SSH user (IO-003): a directory someone else can write to may
         # hold a script swapped in since distribute-scripts.
-        ssh_run "$src" "$(_remote_dir_guard "$src")$(_shq "$script") $start_time$arg" > "$hostlog" 2>&1 &
+        ssh_run "$src" "$(_remote_dir_guard "$src")$(_shq "$script") $start_time$arg" >> "$hostlog" 2>&1 &
         pids+=("$!")
     done
     local p
@@ -4078,11 +4099,14 @@ def parse_mpstat(path):
         s = line.strip()
         if not s:
             continue
-        # Skip the global "Linux ..." banner and the trailing "Average:" block
+        # Skip the "Linux ..." banner and the "Average:" block. A log may
+        # hold several mpstat runs one after the other (a sequential-pair
+        # host samples once per round, IO-054), each with its own banner
+        # and averages, so read on past them to the next run's samples.
         if s.startswith('Linux '):
             continue
         if s.startswith('Average:'):
-            break
+            continue
 
         toks = line.split()
         if len(toks) < len(header):
@@ -4166,21 +4190,25 @@ def parse_mpstat(path):
 def parse_proc_stat_fallback(path):
     """Parse the /proc/stat fallback. Each sample is a date line + the
     'cpu  ...' aggregate line. We compute deltas between samples. No
-    per-core data, so per-core fields stay blank."""
+    per-core data, so per-core fields stay blank. A log may hold several
+    sampling runs, each starting with its '# fallback=' line (one per
+    sequential-pair round, IO-054); deltas are taken within a run only,
+    never across the gap between two."""
     with open(path) as f:
         text = f.read()
 
     if "fallback=proc_stat" not in text:
         return None
 
-    cpu_lines = [l for l in text.splitlines() if l.startswith("cpu ")]
-    if len(cpu_lines) < 2:
-        return None
-
     # /proc/stat fields after "cpu": user nice system idle iowait irq
     # softirq steal guest guest_nice
-    samples = []
-    for line in cpu_lines:
+    runs = [[]]
+    for line in text.splitlines():
+        if line.startswith("# fallback=proc_stat") and runs[-1]:
+            runs.append([])
+            continue
+        if not line.startswith("cpu "):
+            continue
         parts = line.split()
         try:
             vals = [int(x) for x in parts[1:]]
@@ -4189,12 +4217,18 @@ def parse_proc_stat_fallback(path):
         # Pad to 10 if older kernel
         while len(vals) < 10:
             vals.append(0)
-        samples.append(vals)
+        runs[-1].append(vals)
+
+    pairs = []
+    for samples in runs:
+        pairs.extend(zip(samples, samples[1:]))
+    if not pairs:
+        return None
 
     total_pcts = []
     peak_sys = 0.0
     peak_user = 0.0
-    for prev, cur in zip(samples, samples[1:]):
+    for prev, cur in pairs:
         diff = [c - p for c, p in zip(cur, prev)]
         total = sum(diff)
         if total <= 0:

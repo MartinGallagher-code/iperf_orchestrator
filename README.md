@@ -607,6 +607,8 @@ mean) so you can confirm the fan-out before the run starts.
 ### CPU sampling
 Each host runs `mpstat -P ALL 1 N` in the background, started right before iperf and running for `DURATION + 4` seconds; the run script waits for it, so every round lasts at least that long. The fallback (`/proc/stat` deltas) kicks in if mpstat isn't installed; the parser detects which format it's reading.
 
+In `sequential-pair` a host's run script runs once for each of its targets, and each round adds its samples to the host's `cpu_<host>_<run-id>.log`, so the log holds every round (earlier versions kept only the last). `parse-cpu` takes its peaks and means over all of them; with the `/proc/stat` fallback it takes deltas within each round, never across the gap between two. Each round's session output is kept the same way, in `logs/run_<host>.log`, after a line naming the round.
+
 The bar chart annotates each host's bar with peak CPU. Three patterns to watch for:
 
 | Pattern | What it usually means |
@@ -1092,7 +1094,7 @@ ls results/
 
 `REMOTE_DIR` (default `/tmp/iperf_orchestrator`) can point at a shared filesystem (NFS home, GPFS, etc.) while a run is in flight. Every remote-side file the orchestrator creates embeds both the sanitized hostname and the run-id, so hosts sharing the directory, and simultaneous or back-to-back runs, never overwrite each other's files.
 
-**Each run touches only its own files** (since 2.8.4). `distribute-scripts` clears out the files of an earlier attempt at the same run, `collect-results` lists the files to fetch, and `status` counts each host's logs so far. All three select exactly this run's test logs. A test log counts only if its name is `iperf_test_<src>_to_<dst>_<run-id>.log`, with `_f<N>` (a flow number) or `_<N>` (a rolling sequence number) before the run id where those apply. `<src>` and `<dst>` must be hosts in the server list. Status files are taken by their exact names, one per host. Before 2.8.4 these steps used globs such as `iperf_test_*_<run-id>.log`, which also match another run whose id ends in `_<run-id>`. A run `baseline` sharing a directory with a run `tuned_baseline` deleted that run's logs when it distributed its scripts, and collected them as its own.
+**Each run touches only its own files** (since 2.8.4). `distribute-scripts` clears out the files of an earlier attempt at the same run, `collect-results` lists the files to fetch, and `status` counts each host's logs so far. All three select exactly this run's test logs. A test log counts only if its name is `iperf_test_<src>_to_<dst>_<run-id>.log`, with `_f<N>` (a flow number) or `_<N>` (a rolling sequence number) before the run id where those apply. `<src>` and `<dst>` must be hosts in the server list. Status files and CPU logs are taken by their exact names, one per host. Before 2.8.4 these steps used globs such as `iperf_test_*_<run-id>.log`, which also match another run whose id ends in `_<run-id>`. A run `baseline` sharing a directory with a run `tuned_baseline` deleted that run's logs when it distributed its scripts, and collected them as its own.
 
 **Cleanup is not scoped by run.** `cleanup`, `clean`, and the last step of `all` and `run` remove every file the tool writes in `REMOTE_DIR` (any run's) and then the directory. On a shared filesystem that removes the directory for everyone, including the files of any other run still using it. Give concurrent runs their own `--remote-dir`, or use `start` / `summarize` / `stop` and clean up once every run sharing the directory has finished.
 
@@ -1250,7 +1252,8 @@ results/
     logs/
       orchestrator.log             # everything the orchestrator did this run
       run_<host>.log               # stdout/stderr of each host's run-tests session
-                                   # (sequential-pair: that host's last round)
+                                   # (sequential-pair: every round, each after a
+                                   #  "=== <time> <host> -> <target> ===" line)
       rolling_<host>.log           # rolling mode's per-host session instead
     iperf_test_<src>_to_<dst>_<run-id>.log    # raw iperf2 CSV with header
                                               # (_f<N> per flow with --host-flows > 1,

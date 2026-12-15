@@ -333,6 +333,33 @@ run_test test_single_server_uses_a_synchronized_start
 run_test test_single_server_rejects_a_host_not_in_the_list
 run_test test_single_server_rejects_other_modes
 
+# ---- sequential rounds, run for real (sandbox ssh) ------------------------
+
+# The sandbox ssh runs the generated run scripts, with stand-in iperf and
+# mpstat; its mpstat prints one 'all' sample per run.
+sandbox_hosts() {
+    install_sandbox_ssh
+    write_server_list "$@" >/dev/null
+}
+
+# A sequential-pair host runs its script once per target. Every round's
+# CPU samples and session output are kept, not only the last (IO-054).
+test_sequential_pair_keeps_every_rounds_cpu_samples_and_run_log() {
+    sandbox_hosts h1 h2 h3
+    run_with_fake_path --duration 1 run-tests sequential-pair
+    assert_status 0 "$RUN_RC" "sequential-pair: $RUN_OUT" || return 1
+    run_with_fake_path collect-results
+    assert_status 0 "$RUN_RC" "collect-results: $RUN_OUT" || return 1
+    local rd="$RESULTS_BASE/$IPERF_RUN_ID"
+    local cpu="$rd/cpu_h1_$IPERF_RUN_ID.log" runlog="$rd/logs/run_h1.log"
+    assert_file_exists "$cpu" || return 1
+    assert_eq 2 "$(grep -c ' all ' "$cpu")" "h1's CPU log: a sample from each round it sent in" || return 1
+    assert_contains "$(cat "$runlog")" "h1 -> h2" "h1's run log names its round to h2" || return 1
+    assert_contains "$(cat "$runlog")" "h1 -> h3" "h1's run log names its round to h3" || return 1
+}
+
+run_test test_sequential_pair_keeps_every_rounds_cpu_samples_and_run_log
+
 run_test test_run_tests_parallel_default_mode
 run_test test_run_tests_parallel_uses_synchronized_start
 run_test test_run_tests_sequential_host_mode

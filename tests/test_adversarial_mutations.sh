@@ -95,8 +95,8 @@ MUTATIONS=$(cat <<'TABLE'
 ---         _sqin_to rd "$REMOTE_DIR"
 +++         rd=$REMOTE_DIR
 ### test_no_fleet_command_runs_a_hostile_value
---- $(_shq "$script") $start_time$arg" > "$hostlog" 2>&1 &
-+++ '$script' $start_time$arg" > "$hostlog" 2>&1 &
+--- $(_shq "$script") $start_time$arg" >> "$hostlog" 2>&1 &
++++ '$script' $start_time$arg" >> "$hostlog" 2>&1 &
 ### test_ssh_destination_follows_double_dash
 ---     ssh $SSH_BATCH_OPTS -- "$SSH_USER@$(_ssh_host "$host")" "$@"
 +++     ssh $SSH_BATCH_OPTS "$SSH_USER@$(_ssh_host "$host")" "$@"
@@ -236,8 +236,8 @@ MUTATIONS=$(cat <<'TABLE'
 --- case \"\$_ios\" in ''|*[!0-9]*) continue ;; esac; 
 +++ 
 ### test_distribute_leaves_a_longer_run_ids_files_alone
---- rm -f --$statuses );
-+++ rm -f -- iperf_run_*_$(_bare "$RUN_ID").status );
+--- rm -f --$statuses$cpus );
++++ rm -f -- iperf_run_*_$(_bare "$RUN_ID").status$cpus );
 ### test_collect_takes_only_this_runs_logs
 --- [ -f \"\$_iof\" ] && _iorunlog \"\$_iof\" && printf
 +++ [ -f \"\$_iof\" ] && printf

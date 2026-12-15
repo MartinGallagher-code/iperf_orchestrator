@@ -91,6 +91,11 @@ test_distribute_scripts_removes_only_this_runs_stale_files() {
         echo "expected each host's status file removed by its exact name" >&2
         return 1
     fi
+    # ...and its CPU log, which the run script adds to (IO-054).
+    if ! grep -qF "'iperf_run_b_${IPERF_RUN_ID}.status' 'cpu_a_${IPERF_RUN_ID}.log' 'cpu_b_${IPERF_RUN_ID}.log'" "$FAKE_SSH_LOG"; then
+        echo "expected each host's CPU log removed by its exact name" >&2
+        return 1
+    fi
     if grep -qF "iperf_run_*_" "$FAKE_SSH_LOG"; then
         echo "a status-file glob is back" >&2
         return 1
