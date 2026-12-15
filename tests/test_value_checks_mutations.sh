@@ -68,6 +68,18 @@ MUTATIONS=$(cat <<'TABLE'
 ### test_ordinary_values_are_still_accepted
 ---             ''|.|..|*[!A-Za-z0-9._-]*)
 +++             ''|-*|.|..|*[!A-Za-z0-9._-]*)
+### test_a_number_from_the_plan_names_the_plan_key
+---     _plan_gave "$1" || return 0\n    printf ' / %s= in the plan %s'
++++     return 0\n    printf ' / %s= in the plan %s'
+### test_a_number_from_a_flag_names_no_plan
+---     _plan_gave "$1" || return 0\n    printf ' / %s= in the plan %s'
++++     :\n    printf ' / %s= in the plan %s'
+### test_an_on_off_setting_other_than_0_or_1_is_refused
+---         0|1) ;;\n        *) _value_refused "$1" "$2" "an on/off
++++         *) ;;\n        0|1) _value_refused "$1" "$2" "an on/off
+### test_on_off_settings_0_and_1_work_as_before
+---         0|1) ;;\n        *) _value_refused "$1" "$2" "an on/off
++++         1) ;;\n        *) _value_refused "$1" "$2" "an on/off
 ### test_help_and_version_run_whatever_is_set
 ---     ""|help|-h|--help|help-advanced|--help-advanced|version|--version) ;;\n    *) _validate_values ;;
 +++     "") ;;\n    *) _validate_values ;;

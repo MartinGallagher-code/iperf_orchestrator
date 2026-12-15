@@ -83,6 +83,26 @@ test_env_var_beats_plan_value() {
     assert_contains "$RUN_OUT" "IPERF_PORT=2222" "env var should beat the plan" || return 1
 }
 
+# An empty variable is unset for a setting whose empty value means "the
+# default": the plan's value applies (IO-027). 2.13.2 took the built-in
+# default instead: 10, the local user and /tmp/iperf_orchestrator.
+test_empty_env_var_leaves_the_plan_value() {
+    printf '# duration=20 remote_dir=/x/y ssh_user=ops bandwidth=1g\nh1\nh2\n' > iperf_plan.conf
+    RUN_OUT="$(env -u IPERF_SERVERS IPERF_DURATION= REMOTE_DIR= SSH_USER= bash "$ORCH" -q help-advanced 2>&1)"
+    assert_contains "$RUN_OUT" "    IPERF_DURATION=20" || return 1
+    assert_contains "$RUN_OUT" "    REMOTE_DIR=/x/y" || return 1
+    assert_contains "$RUN_OUT" "    SSH_USER=ops" || return 1
+    assert_contains "$RUN_OUT" "    IPERF_BANDWIDTH=1g" || return 1
+}
+
+# ... but an empty iperf value or bind still clears the plan's value.
+test_empty_iperf_value_still_clears_the_plan_value() {
+    printf '# bandwidth=1g bind=eth1\nh1\nh2\n' > iperf_plan.conf
+    RUN_OUT="$(env -u IPERF_SERVERS IPERF_BANDWIDTH= IPERF_BIND= bash "$ORCH" -q help-advanced 2>&1)"
+    assert_contains "$RUN_OUT" "    IPERF_BANDWIDTH=   # iperf2 -b" || return 1
+    assert_contains "$RUN_OUT" "    IPERF_BIND=             # iperf2 -B" || return 1
+}
+
 test_plan_doubles_as_server_list() {
     write_server_list h1 h2 >/dev/null
     run_orch gen
@@ -120,6 +140,143 @@ test_plan_mode_key_sets_default_run_mode() {
     # A dry-run through run-tests shows the mode line without SSHing.
     run_orch_noenv --dry-run run-tests
     assert_contains "$RUN_OUT" "Mode: rolling" "plan mode= should drive run-tests" || return 1
+}
+
+# ---- what the plan reader takes as a setting (IO-025) ----------------------
+
+# run_plan ARGS...: the orchestrator with the plan's own hosts (as
+# run_orch_noenv), stdout in RUN_OUT and stderr in RUN_ERR.
+run_plan() {
+    RUN_OUT="$(env -u IPERF_SERVERS bash "$ORCH" "$@" 2>"$TEST_TMPDIR/stderr")"
+    RUN_RC=$?
+    RUN_ERR="$(cat "$TEST_TMPDIR/stderr")"
+}
+
+# A key the tool does not know is reported, with its line and the plan.
+test_plan_unknown_key_is_reported() {
+    write_server_list h1 h2 >/dev/null
+    run_orch gen
+    echo "# duraton=60" >> iperf_plan.conf
+    local n; n=$(wc -l < iperf_plan.conf)
+    run_plan -q help-advanced
+    assert_contains "$RUN_ERR" "WARN: the plan ./iperf_plan.conf, line $n: unknown key duraton= (ignored)" || return 1
+    assert_contains "$RUN_OUT" "IPERF_DURATION=10" || return 1
+}
+
+# A note that holds a key=value word among other words is a comment: it
+# sets nothing, and the word is reported.
+test_plan_note_holding_a_setting_is_not_read() {
+    write_server_list h1 h2 >/dev/null
+    run_orch gen
+    sed -i '1i # node02 moved to port=5003 last week' iperf_plan.conf
+    run_plan -q help-advanced
+    assert_contains "$RUN_OUT" "IPERF_PORT=5001" "the note must not set the port" || return 1
+    assert_contains "$RUN_ERR" "WARN: the plan ./iperf_plan.conf, line 1: port= is not read" || return 1
+    assert_contains "$RUN_ERR" "# node02 moved to port=5003 last week" || return 1
+}
+
+# A key given twice is reported, naming both lines, and the later value is
+# the one used: a line added at the end of a plan changes it.
+test_plan_key_given_twice_takes_the_later_value() {
+    write_server_list h1 h2 >/dev/null
+    run_orch gen
+    local first; first=$(grep -n '^# port=' iperf_plan.conf | cut -d: -f1)
+    echo "# duration=60" >> iperf_plan.conf
+    local n; n=$(wc -l < iperf_plan.conf)
+    run_plan -q help-advanced
+    assert_contains "$RUN_OUT" "IPERF_DURATION=60" "the later value wins" || return 1
+    assert_contains "$RUN_ERR" "line $n: duration= was already given on line $first; the value on line $n ('60') is used" || return 1
+}
+
+# Every plan gen writes loads with nothing on stderr but the announcement.
+test_plans_from_gen_load_without_warnings() {
+    write_server_list h1 h2 h3 >/dev/null
+    local args
+    for args in "" "--grid" "rolling --grid"; do
+        rm -f iperf_plan.conf
+        # shellcheck disable=SC2086
+        run_orch --bandwidth 1g --bind eth0 gen $args
+        assert_status 0 "$RUN_RC" "gen $args: $RUN_OUT" || return 1
+        run_plan hints
+        assert_status 0 "$RUN_RC" "$RUN_ERR" || return 1
+        assert_eq "1" "$(printf '%s\n' "$RUN_ERR" | grep -c .)" "gen $args: stderr: $RUN_ERR" || return 1
+        assert_contains "$RUN_ERR" "Using plan ./iperf_plan.conf from the current directory" || return 1
+        # And again after gen has rewritten its own plan.
+        run_plan gen $args
+        assert_not_contains "$RUN_ERR" "WARN" "re-gen $args" || return 1
+    done
+}
+
+# ---- what re-running gen keeps (IO-026) ------------------------------------
+
+# A plan from gen for h1..h4, then edited by hand: a note, a host commented
+# out, and two keys gen did not write.
+hand_edited_plan() {
+    write_server_list h1 h2 h3 h4 >/dev/null
+    run_orch gen
+    sed -i 's/^h3$/# h3  (PSU fault, back on Friday)/' iperf_plan.conf
+    printf '%s\n' '# the rack 2 hosts share a switch' '# start_delay=10 ssh_jobs=4' >> iperf_plan.conf
+}
+
+test_regen_keeps_comments_hosts_and_hand_added_keys() {
+    hand_edited_plan
+    local before; before=$(grep -v '^# [a-z_]*=' iperf_plan.conf)
+    run_orch_noenv --port 5201 gen
+    assert_status 0 "$RUN_RC" "$RUN_OUT" || return 1
+    local plan; plan=$(cat iperf_plan.conf)
+    assert_contains "$plan" "port=5201" || return 1
+    assert_contains "$plan" "# h3  (PSU fault, back on Friday)" "the commented-out host" || return 1
+    assert_contains "$plan" "# the rack 2 hosts share a switch" "the note" || return 1
+    assert_contains "$plan" "ssh_jobs=4" || return 1
+    assert_contains "$plan" "start_delay=10" || return 1
+    # Every line but the settings lines is as it was, in its order.
+    assert_eq "$before" "$(grep -v '^# [a-z_]*=' iperf_plan.conf)" "the plan's other lines" || return 1
+    # And the next command uses the keys it kept.
+    run_orch_noenv help-advanced
+    assert_contains "$RUN_OUT" "START_DELAY=10" || return 1
+    assert_contains "$RUN_OUT" "IPERF_SSH_JOBS=4" || return 1
+}
+
+# With --servers the hosts come from that list; the lines of the old plan
+# that are not carried over are named.
+test_regen_with_servers_names_what_it_drops() {
+    hand_edited_plan
+    printf 'n1\nn2\n' > "$TEST_TMPDIR/other.txt"
+    run_orch_noenv --servers "$TEST_TMPDIR/other.txt" gen
+    assert_status 0 "$RUN_RC" "$RUN_OUT" || return 1
+    assert_contains "$RUN_OUT" "WARN: gen: not carried over from the old plan iperf_plan.conf:" || return 1
+    assert_contains "$RUN_OUT" "# h3  (PSU fault, back on Friday)" || return 1
+    assert_contains "$RUN_OUT" "# the rack 2 hosts share a switch" || return 1
+    assert_contains "$RUN_OUT" "3 host line(s), replaced by the hosts in $TEST_TMPDIR/other.txt" || return 1
+    assert_contains "$(cat iperf_plan.conf)" "# ssh_jobs=4 start_delay=10" "the plan's keys are still in force" || return 1
+}
+
+# Re-run on a grid plan, gen keeps its blanked cells and its comment lines.
+test_regen_keeps_a_grids_blanked_cells_and_comments() {
+    write_server_list h1 h2 h3 >/dev/null
+    run_orch gen --grid
+    sed -i 's/^h1,,x,x$/h1,,,x/' iperf_plan.conf
+    echo "# h1 -> h2 is a known slow path" >> iperf_plan.conf
+    run_orch_noenv --duration 7 gen
+    assert_status 0 "$RUN_RC" "$RUN_OUT" || return 1
+    local plan; plan=$(cat iperf_plan.conf)
+    assert_contains "$plan" "h1,,,x" "the blanked cell" || return 1
+    assert_contains "$plan" "# h1 -> h2 is a known slow path" || return 1
+    assert_contains "$plan" "duration=7" || return 1
+}
+
+# ssh_jobs=, start_delay= and output= are written when a flag, a variable
+# or the plan set them, and not for their built-in defaults.
+test_gen_writes_the_optional_keys_only_when_set() {
+    write_server_list h1 h2 >/dev/null
+    RUN_OUT=$(env -u RESULTS_BASE bash "$ORCH" -q gen 2>&1)
+    local plan; plan=$(cat iperf_plan.conf)
+    assert_not_contains "$plan" "ssh_jobs=" || return 1
+    assert_not_contains "$plan" "start_delay=" || return 1
+    assert_not_contains "$plan" "output=" || return 1
+    rm -f iperf_plan.conf
+    RUN_OUT=$(env -u RESULTS_BASE START_DELAY=12 bash "$ORCH" -q --ssh-jobs 3 --output "$TEST_TMPDIR/out" gen 2>&1)
+    assert_contains "$(cat iperf_plan.conf)" "# ssh_jobs=3 start_delay=12 output=$TEST_TMPDIR/out" || return 1
 }
 
 # ---- the verbs (function-level, via sourced stubs) -------------------------
@@ -297,11 +454,21 @@ run_test test_gen_rejects_unknown_argument
 run_test test_plan_settings_become_defaults
 run_test test_cli_flag_beats_plan_value
 run_test test_env_var_beats_plan_value
+run_test test_empty_env_var_leaves_the_plan_value
+run_test test_empty_iperf_value_still_clears_the_plan_value
 run_test test_plan_doubles_as_server_list
 run_test test_regenerating_preserves_unoverridden_settings
 run_test test_explicit_missing_plan_dies_for_non_gen_commands
 run_test test_gen_may_name_a_plan_that_does_not_exist_yet
 run_test test_plan_mode_key_sets_default_run_mode
+run_test test_plan_unknown_key_is_reported
+run_test test_plan_note_holding_a_setting_is_not_read
+run_test test_plan_key_given_twice_takes_the_later_value
+run_test test_plans_from_gen_load_without_warnings
+run_test test_regen_keeps_comments_hosts_and_hand_added_keys
+run_test test_regen_with_servers_names_what_it_drops
+run_test test_regen_keeps_a_grids_blanked_cells_and_comments
+run_test test_gen_writes_the_optional_keys_only_when_set
 run_test test_start_runs_servers_then_tests_in_order
 run_test test_start_mode_defaults_to_plan_mode
 run_test test_start_dies_when_daemons_fail_without_keep_going

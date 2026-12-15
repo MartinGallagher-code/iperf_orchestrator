@@ -185,6 +185,90 @@ test_ordinary_values_are_still_accepted() {
     assert_not_contains "$RUN_OUT" "refused" "$RUN_OUT" || return 1
 }
 
+# A number from the plan that is not one, or is out of range, names the
+# plan's key and the plan as well as the flag and the variable
+# (shared_tools IO-022); 2.13.2 named only the flag and the variable.
+test_a_number_from_the_plan_names_the_plan_key() {
+    two_hosts
+    printf '# streams=four\nh1\nh2\n' > "$TEST_TMPDIR/plan.conf"
+    orch --plan "$TEST_TMPDIR/plan.conf" hints
+    assert_status 2 "$RUN_RC" "$RUN_OUT" || return 1
+    assert_contains "$RUN_OUT" "IPERF_STREAMS / --streams / streams= in the plan $TEST_TMPDIR/plan.conf must be a non-negative integer (got 'four')" || return 1
+    printf '# port=70000\nh1\nh2\n' > "$TEST_TMPDIR/plan.conf"
+    orch --plan "$TEST_TMPDIR/plan.conf" hints
+    assert_status 2 "$RUN_RC" "$RUN_OUT" || return 1
+    assert_contains "$RUN_OUT" "IPERF_PORT / --port / port= in the plan $TEST_TMPDIR/plan.conf must be <= 65535 (got 70000)" || return 1
+    local kv
+    for kv in port=x duration=10s host_flows=0 total_time=-1 ssh_jobs=many start_delay=1.5; do
+        printf '# %s\nh1\nh2\n' "$kv" > "$TEST_TMPDIR/plan.conf"
+        orch --plan "$TEST_TMPDIR/plan.conf" hints
+        assert_status 2 "$RUN_RC" "$kv: $RUN_OUT" || return 1
+        assert_contains "$RUN_OUT" "${kv%%=*}= in the plan $TEST_TMPDIR/plan.conf must be" "$kv" || return 1
+    done
+    no_host_contacted || return 1
+}
+
+# The same number from a flag or a variable is reported as before.
+test_a_number_from_a_flag_names_no_plan() {
+    two_hosts
+    orch --streams four hints
+    assert_status 2 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "iperf-orchestrator: IPERF_STREAMS / --streams must be a non-negative integer (got 'four')" || return 1
+    # Over a plan that sets it too: the flag's value is the one refused.
+    printf '# streams=2 port=5001\nh1\nh2\n' > "$TEST_TMPDIR/plan.conf"
+    orch --plan "$TEST_TMPDIR/plan.conf" --streams four hints
+    assert_contains "$RUN_OUT" "iperf-orchestrator: IPERF_STREAMS / --streams must be a non-negative integer (got 'four')" || return 1
+    IPERF_PORT=70000 orch --plan "$TEST_TMPDIR/plan.conf" hints
+    assert_status 2 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "iperf-orchestrator: IPERF_PORT / --port must be <= 65535 (got 70000)" || return 1
+}
+
+# An on/off setting is 0 or 1 (shared_tools IO-028). On 2.13.2 anything
+# else was silently off: no_nagle=yes ran without -N, and IPERF_DRY_RUN=true
+# was no dry run, so start-servers contacted every host.
+test_an_on_off_setting_other_than_0_or_1_is_refused() {
+    two_hosts
+    printf '# no_nagle=yes\nh1\nh2\n' > "$TEST_TMPDIR/plan.conf"
+    orch --plan "$TEST_TMPDIR/plan.conf" hints
+    refused "--no-nagle / IPERF_NO_NAGLE / no_nagle= in the plan: 'yes' is refused" || return 1
+    IPERF_DRY_RUN=true orch start-servers
+    refused "--dry-run / IPERF_DRY_RUN: 'true' is refused" || return 1
+    local v
+    for v in IPERF_ALLOW_SHARED_REMOTE_DIR IPERF_OVERLAY IPERF_OVERLAY_APPEND IPERF_OVERLAY_REDUCE IPERF_OVERLAY_META; do
+        env "$v=on" PATH="$FAKE_BIN:$PATH" bash "$ORCH" check-servers > "$TEST_TMPDIR/out" 2>&1
+        RUN_RC=$?; RUN_OUT=$(cat "$TEST_TMPDIR/out")
+        refused "'on' is refused" || { echo "$v" >&2; return 1; }
+        assert_contains "$RUN_OUT" "$v" || return 1
+    done
+    # gen writes no plan with such a value.
+    IPERF_NO_NAGLE=true orch --plan "$TEST_TMPDIR/new.conf" gen
+    refused "IPERF_NO_NAGLE" || return 1
+    [ ! -e "$TEST_TMPDIR/new.conf" ] || { echo "gen wrote the plan anyway" >&2; return 1; }
+}
+
+# 0 and 1 work as before, and IPERF_NO_NAGLE=0 still undoes a plan's
+# no_nagle=1 for one command.
+test_on_off_settings_0_and_1_work_as_before() {
+    two_hosts
+    local s
+    printf '# no_nagle=1\nh1\nh2\n' > "$TEST_TMPDIR/plan.conf"
+    IPERF_NO_NAGLE=1 orch --run-id n1 create-scripts
+    assert_status 0 "$RUN_RC" "$RUN_OUT" || return 1
+    grep -q -- ' -N ' "$RESULTS_BASE/n1/scripts/run_h1_n1.sh" || { echo "IPERF_NO_NAGLE=1: no -N" >&2; return 1; }
+    IPERF_NO_NAGLE=0 orch --plan "$TEST_TMPDIR/plan.conf" --run-id n0 create-scripts
+    assert_status 0 "$RUN_RC" "$RUN_OUT" || return 1
+    ! grep -q -- ' -N ' "$RESULTS_BASE/n0/scripts/run_h1_n0.sh" || { echo "IPERF_NO_NAGLE=0 over no_nagle=1: -N" >&2; return 1; }
+    orch --plan "$TEST_TMPDIR/plan.conf" --run-id np create-scripts
+    grep -q -- ' -N ' "$RESULTS_BASE/np/scripts/run_h1_np.sh" || { echo "no_nagle=1: no -N" >&2; return 1; }
+    IPERF_DRY_RUN=1 orch check-servers
+    assert_status 0 "$RUN_RC" "$RUN_OUT" || return 1
+    assert_contains "$RUN_OUT" "DRY-RUN" || return 1
+    no_host_contacted || return 1
+    IPERF_DRY_RUN=0 orch check-servers
+    assert_status 0 "$RUN_RC" "$RUN_OUT" || return 1
+    [ -s "$FAKE_SSH_LOG" ] || { echo "IPERF_DRY_RUN=0 contacted no host" >&2; return 1; }
+}
+
 # help and version show what is set rather than refuse it.
 test_help_and_version_run_whatever_is_set() {
     local c
@@ -208,6 +292,10 @@ VALUE_TESTS=(
     test_status_checks_the_server_list_before_asking_hosts
     test_gen_refuses_to_write_a_plan_with_a_bad_host
     test_ordinary_values_are_still_accepted
+    test_a_number_from_the_plan_names_the_plan_key
+    test_a_number_from_a_flag_names_no_plan
+    test_an_on_off_setting_other_than_0_or_1_is_refused
+    test_on_off_settings_0_and_1_work_as_before
     test_help_and_version_run_whatever_is_set
 )
 for t in "${VALUE_TESTS[@]}"; do

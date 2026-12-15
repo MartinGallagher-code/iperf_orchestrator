@@ -1,4 +1,5 @@
-# bash completion for iperf_orchestrator.sh
+# bash completion for iperf_orchestrator.sh and the installed
+# iperf-orchestrator command
 #
 # Install:
 #   source completions/iperf_orchestrator.bash
@@ -107,3 +108,4 @@ _iperf_orchestrator() {
 
 complete -F _iperf_orchestrator iperf_orchestrator.sh
 complete -F _iperf_orchestrator ./iperf_orchestrator.sh
+complete -F _iperf_orchestrator iperf-orchestrator

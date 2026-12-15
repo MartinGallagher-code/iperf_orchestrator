@@ -197,13 +197,45 @@ test_zsh_completion_offers_every_long_flag() {
     }
 }
 
+# The completions answer for the command pip installs, iperf-orchestrator,
+# as well as for the script (shared_tools IO-075); 2.13.2 registered only
+# iperf_orchestrator.sh and ./iperf_orchestrator.sh.
+test_bash_completion_registers_the_installed_command() {
+    local out name
+    for name in iperf-orchestrator iperf_orchestrator.sh ./iperf_orchestrator.sh; do
+        out=$(bash -c 'source "$1" && complete -p "$2"' _ "$REPO_ROOT/completions/iperf_orchestrator.bash" "$name" 2>&1) || {
+            echo "complete -p $name after sourcing the bash completion: $out" >&2
+            return 1
+        }
+        assert_eq "complete -F _iperf_orchestrator $name" "$out" || return 1
+    done
+    # And it completes a command there.
+    out=$(bash -c 'source "$1"; COMP_WORDS=(iperf-orchestrator ge); COMP_CWORD=1; _iperf_orchestrator iperf-orchestrator ge iperf-orchestrator; echo "${COMPREPLY[*]}"' \
+        _ "$REPO_ROOT/completions/iperf_orchestrator.bash" 2>&1)
+    assert_eq "gen" "$out" "iperf-orchestrator ge<Tab>" || return 1
+}
+
+test_zsh_completion_names_the_installed_command() {
+    local first
+    first=$(head -n 1 "$REPO_ROOT/completions/_iperf_orchestrator")
+    case " $first " in
+        " #compdef "*" iperf-orchestrator "*) ;;
+        *) echo "the zsh #compdef line does not name iperf-orchestrator: $first" >&2; return 1 ;;
+    esac
+    case " $first " in
+        *" iperf_orchestrator.sh "*) ;;
+        *) echo "the zsh #compdef line no longer names iperf_orchestrator.sh: $first" >&2; return 1 ;;
+    esac
+}
+
 test_readme_documents_every_plan_key() {
-    # Every key _load_plan_settings accepts must be findable as `key=` in
-    # the README, or it is a setting nobody can discover.
+    # Every key the plan reader knows (_plan_key_var's table, since IO-025)
+    # must be findable as `key=` in the README, or it is a setting nobody
+    # can discover.
     local keys k missing=()
-    keys=$(sed -n '/^_load_plan_settings()/,/^}/p' "$ORCH" \
-        | grep -oE '^[[:space:]]+[a-z_]+\)[[:space:]]+_plan_default' \
-        | grep -oE '[a-z_]+' | grep -v '^_plan_default$')
+    keys=$(sed -n '/^_plan_key_var()/,/^}/p' "$ORCH" \
+        | grep -oE '^[[:space:]]+[a-z_]+\)[[:space:]]+_PKV=' \
+        | grep -oE '^[[:space:]]+[a-z_]+' | sed 's/^[[:space:]]*//')
     [ -n "$keys" ] || { echo "could not extract plan keys from script" >&2; return 1; }
     while IFS= read -r k; do
         grep -qE "(^|[^a-z_])${k}=" "$REPO_ROOT/README.md" || missing+=("$k")
@@ -248,6 +280,8 @@ run_test test_help_includes_setup_quickstart
 run_test test_readme_documents_every_long_flag
 run_test test_bash_completion_offers_every_long_flag
 run_test test_zsh_completion_offers_every_long_flag
+run_test test_bash_completion_registers_the_installed_command
+run_test test_zsh_completion_names_the_installed_command
 run_test test_readme_documents_every_plan_key
 run_test test_readme_output_schema_lists_every_csv_column
 

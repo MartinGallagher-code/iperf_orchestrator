@@ -35,7 +35,13 @@ iperf_orchestrator` also works.
 
 When run as the installed command, results are written to `./results/` in your
 current working directory (and a `./servers.txt` there is picked up
-automatically if you don't pass `--servers`).
+automatically if you don't pass `--servers`). Both are only the defaults, in
+place of the script's own directory: a plan's `output=` and its host lines
+still win over them, as do `--output` / `RESULTS_BASE` and `--servers` /
+`IPERF_SERVERS`. Up to 2.13.2 the installed command set `RESULTS_BASE` and
+`IPERF_SERVERS` itself, so a plan's `output=` never took effect, and a plan
+named with `--plan` or `IPERF_PLAN` in a directory that also held a
+`servers.txt` was run on the hosts in `servers.txt`.
 
 ### From a source checkout
 
@@ -223,15 +229,48 @@ reproducible from one artifact and no flag needs repeating:
 10.0.0.12
 ```
 
-Hosts are plain lines (the plan doubles as the server list); settings ride
-in the `key=value` tokens. Edit either by hand and just re-run. Precedence
+Hosts are plain lines (the plan doubles as the server list); settings are
+the `#` lines made only of `key=value` words (a `key=` with nothing after it
+counts, and sets nothing). Any other `#` line is a comment, so a note such as
+`# node02 moved to port=5003 last week` sets nothing; since a known key in it
+looks like a setting, the tool warns that it is not read. A key the tool does
+not know (a misspelling such as `duraton=60`, or a per-run choice with no
+plan key) is reported with its line, and a key given twice is reported with
+both lines, the later value being the one used, so a line added at the end
+of the plan changes it. Up to 2.13.2 every `key=value` word of every `#`
+line was read, unknown keys were passed over in silence and the first of
+two values was used. Edit either by hand and just re-run. Precedence
 is `CLI flag > env var > plan file > built-in default`, so a one-off
 `--duration 60` still wins without touching the plan, and re-running `gen`
-preserves any setting you don't override.
+preserves any setting you don't override. An environment variable that is set
+but empty counts as unset, so the plan's value applies (`IPERF_DURATION=$DUR`
+with `$DUR` unset runs the plan's duration, and an empty `SSH_USER` or
+`REMOTE_DIR` keeps the plan's user and directory); up to 2.13.2 it dropped the
+plan's value for the built-in default. The iperf values and the binds
+(`IPERF_BANDWIDTH`, `IPERF_LENGTH`, `IPERF_WINDOW`, `IPERF_MSS`, `IPERF_BIND`,
+`IPERF_SERVER_BIND`) are the exception: there an empty variable clears the
+plan's value for that command.
 
-Three more keys are read if you add them by hand, though `gen` does not write
-them: `ssh_jobs=`, `start_delay=` and `output=` (the results directory). Values
-cannot contain whitespace.
+Re-running `gen` on a plan that holds its own hosts (no `--servers`) changes
+only its settings lines: the new ones go where the first one was, and every
+other line stays as it was, in its order: your comments, hosts you commented
+out (`# node06  (PSU fault)`), the hosts, and a grid's blanked cells; `--grid`
+turns a plain plan's host lines into a grid in place. With `--servers` the
+plan is written afresh from that list, and `gen` warns, naming each line of
+the old plan it did not carry over (its comments, and how many host lines
+the new list replaced). Either way a key `gen` does not know is not carried
+over, and it says so. Up to 2.13.2 `gen` wrote every plan afresh and dropped
+all of these without a word.
+
+Four more keys are read if you add them by hand: `ssh_jobs=`, `start_delay=`,
+`output=` (the results directory; it beats the installed command's
+`./results` default too) and `allow_shared_remote_dir=` (`1` is
+`--allow-shared-remote-dir`, see **Shared-FS safety**; up to 2.13.2 it had no
+plan key). `gen` writes them, on a line of their own, when the
+plan it read, a flag or a variable set them, so re-running it keeps them; it
+leaves them out when they are only the built-in defaults (up to 2.13.2 it
+never wrote them, so re-running it lost them). Values cannot contain
+whitespace.
 
 **When a plan is loaded.** Every command loads `./iperf_plan.conf` from the
 current directory whenever that file exists, unless `--plan FILE` or
@@ -245,10 +284,12 @@ not announced. Still, run commands in a directory whose plan you know:
 plan's `remote_dir=`, on that plan's hosts, as that plan's user (only if it
 holds nothing but this tool's files: see **Shared-FS safety**). So `clean`,
 `cleanup`, `all` and `run` say, before deleting, which of `remote_dir=`,
-`ssh_user=` and the host list came from the plan, and which plan:
+`ssh_user=`, `allow_shared_remote_dir=` and the host list came from the plan,
+and which plan:
 `... (remote_dir=, ssh_user= and the host list from the plan
-./iperf_plan.conf)`. A setting you gave as a flag is not attributed to the
-plan. `status` prints the plan it loaded. `--test-timeout`, `--single-server`, `--python`,
+./iperf_plan.conf)`. A setting you gave as a flag (`--remote-dir`,
+`--ssh-user`, `--servers`) is not attributed to the plan, even when it gives
+the plan's own value (up to 2.13.2 such a flag was put down to the plan). `status` prints the plan it loaded. `--test-timeout`, `--single-server`, `--python`,
 `--run-id` and the `--overlay-*` flags are per-run choices, not plan
 settings: pass them (or their environment variables) each time.
 
@@ -285,8 +326,8 @@ IPERF_DURATION=60 ./iperf-orchestrator.sh all          # env var still works
 |---|---|---|---|
 | `IPERF_PLAN` | `--plan` | `./iperf_plan.conf` when it exists | plan file written by `gen` |
 | `IPERF_MODE` | *(plan `mode=` key)* | `parallel` | default run mode when none is passed |
-| `IPERF_SERVERS` | `--servers`, `-s` | plan hosts, else `<script-dir>/servers.txt` | server list path |
-| `RESULTS_BASE` | `--output`, `-o` | `<script-dir>/results` | base directory for run subdirs |
+| `IPERF_SERVERS` | `--servers`, `-s` | plan hosts, else `<script-dir>/servers.txt` (`./servers.txt` for the installed command) | server list path |
+| `RESULTS_BASE` | `--output`, `-o` | plan `output=`, else `<script-dir>/results` (`./results` for the installed command) | base directory for run subdirs |
 | `IPERF_RUN_ID` | `--run-id` | auto-timestamp on write; `latest` symlink on read | which run subdir to address: letters, digits, `.`, `_` and `-` (see **Values that are refused**) |
 | `IPERF_PORT` | `--port` | `5001` | iperf2 listening port |
 | `IPERF_DURATION` | `--duration`, `-d` | `10` | seconds per test |
@@ -300,15 +341,15 @@ IPERF_DURATION=60 ./iperf-orchestrator.sh all          # env var still works
 | `IPERF_LENGTH` | `--length`, `-l` | *(unset)* | TCP read/write buffer size, e.g. `128K` (iperf2 `-l`) |
 | `IPERF_WINDOW` | `--window`, `-w` | *(unset)* | TCP window / socket buffer (iperf2 `-w`) |
 | `IPERF_MSS` | `--mss`, `-M` | *(unset)* | TCP maximum segment size (iperf2 `-M`) |
-| `IPERF_NO_NAGLE` | `--no-nagle`, `-N` | `0` | disable Nagle's algorithm (iperf2 `-N`) |
+| `IPERF_NO_NAGLE` | `--no-nagle`, `-N` | `0` | `1` disables Nagle's algorithm (iperf2 `-N`); `0` or `1` only |
 | `IPERF_BIND` | `--bind`, `-B` | *(unset)* | run the tests over the NIC matching this pattern instead of the login address (see the `--bind` section below) |
 | `IPERF_SERVER_BIND` | `--server-bind` | the `--bind` pattern | bind each `iperf -s` daemon to its matching NIC too |
-| `IPERF_DRY_RUN` | `--dry-run`, `-n` | `0` | print SSH/SCP commands instead of executing |
+| `IPERF_DRY_RUN` | `--dry-run`, `-n` | `0` | `1` prints SSH/SCP commands instead of executing; `0` or `1` only |
 | `IPERF_VERBOSITY` | `--verbose`/`-v`, `--quiet`/`-q` | `1` | `-v` prints every ssh/scp invocation; `-q` suppresses non-WARN/ERROR logs |
 | `SSH_USER` | `--ssh-user`, `-u` | `$USER` | SSH login user: letters, digits, `.`, `_`, `@` and `-` (see **Values that are refused**) |
 | `START_DELAY` | `--start-delay` | `30` | seconds in the future to schedule the synchronized start |
 | `REMOTE_DIR` | `--remote-dir` | `/tmp/iperf_orchestrator` | remote working dir; every remote-side file embeds `<host>_<run-id>`, and `cleanup`, `clean`, `all` and `run` delete only those files and then the directory: they refuse an empty value, `/`, a top-level directory, a value starting with `~`, one with a `..` component, the login directory, a home directory, and a directory holding anything the tool did not write (see **Shared-FS safety**); a relative path is relative to the SSH user's login directory. Before writing to it or running a script from it, each host checks that it is a real directory (not a symlink), owned by the SSH user and not writable by group or others, and fails if not; a new one is created mode `700` |
-| `IPERF_ALLOW_SHARED_REMOTE_DIR` | `--allow-shared-remote-dir` | `0` | `1` lets `REMOTE_DIR` be group-writable, for a directory a group shares on NFS; the symlink, owner and other-write checks still apply |
+| `IPERF_ALLOW_SHARED_REMOTE_DIR` | `--allow-shared-remote-dir` | plan `allow_shared_remote_dir=`, else `0` | `1` lets `REMOTE_DIR` be group-writable, for a directory a group shares on NFS; the symlink, owner and other-write checks still apply |
 | `PYTHON_BIN` | `--python` | `python3` | Python interpreter for analysis steps |
 | `SSH_OPTS` | *(env only)* | `-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o ServerAliveInterval=30` | options passed to every `ssh`/`scp` (`BatchMode=yes` is always added) |
 
@@ -928,7 +969,7 @@ Before 2.6.4 a quote in the value could also break out of it on the host; now it
 - A `REMOTE_DIR` that does not exist yet is created with `mkdir -m 700`, so only the SSH user can use it. Its parent directories, if any are missing, get the login shell's umask, as before.
 - A run script is copied to a temporary name in `REMOTE_DIR` and then renamed over its real name, after anything already standing at that name is removed, so a symlink planted there is replaced, never followed.
 
-If another user already holds `/tmp/iperf_orchestrator` on a host, that host now fails instead of being used: pick a `--remote-dir` of your own (one in the SSH user's home is safest), or remove the directory. A directory that was made group- or world-writable by hand needs `chmod go-w`. **On a shared filesystem** where `REMOTE_DIR` is deliberately group-writable (an NFS directory a team shares), pass `--allow-shared-remote-dir` (or set `IPERF_ALLOW_SHARED_REMOTE_DIR=1`): it lifts the group-write check only. The directory must still be the SSH user's own, not a symlink, and not writable by others, and anyone in the group can still swap a script, so use it only with a group you trust.
+If another user already holds `/tmp/iperf_orchestrator` on a host, that host now fails instead of being used: pick a `--remote-dir` of your own (one in the SSH user's home is safest), or remove the directory. A directory that was made group- or world-writable by hand needs `chmod go-w`. **On a shared filesystem** where `REMOTE_DIR` is deliberately group-writable (an NFS directory a team shares), pass `--allow-shared-remote-dir` (or set `IPERF_ALLOW_SHARED_REMOTE_DIR=1`, or put `allow_shared_remote_dir=1` in the plan): it lifts the group-write check only. `gen --allow-shared-remote-dir` writes the key, so the later commands need no flag, `stop-servers` and `stop` included; up to 2.13.2 the flag had to be given again to every command, and a `stop-servers` without it refused that host's directory and left its daemon running. `clean`, `cleanup`, `all` and `run` name `allow_shared_remote_dir=` when it came from the plan. The directory must still be the SSH user's own, not a symlink, and not writable by others, and anyone in the group can still swap a script, so use it only with a group you trust.
 
 ### The iperf daemons
 
@@ -958,8 +999,9 @@ Since 2.11.0 a value that can never be a run id, a path, a user name, an iperf v
 | SSH user | `--ssh-user`, `SSH_USER`, plan `ssh_user=` | letters, digits, `.`, `_`, `@` and `-`; not starting with `-` |
 | iperf values | `--bandwidth`, `--length`, `--window`, `--mss`, their `IPERF_*` variables and plan keys | letters, digits, `.`, `,`, `:`, `+` and `-`, in words separated by spaces (split into words, as always) |
 | host | server-list and plan host lines, `--single-server` | letters, digits, `.`, `_`, `:`, `%` and `-`; an IPv6 address may be in one pair of `[ ]` (`[fe80::1%eth0]`) |
+| on/off setting | `IPERF_NO_NAGLE` and plan `no_nagle=`, `IPERF_DRY_RUN`, `IPERF_ALLOW_SHARED_REMOTE_DIR`, `IPERF_OVERLAY`, `IPERF_OVERLAY_APPEND`, `IPERF_OVERLAY_REDUCE`, `IPERF_OVERLAY_META` | `0` or `1` (empty is the default). Up to 2.13.2 anything else, `yes`, `true` and `on` included, was silently off: `no_nagle=yes` ran without `-N`, and `IPERF_DRY_RUN=true` ran for real |
 
-A refused setting stops the command with exit status 2 and names the value and every place it can be set. A refused host stops every command that contacts hosts (`status` included) with exit status 1 and lists every entry it refused; `gen` writes no plan from such a list. `--bind` and `--server-bind` are patterns matched against `ip addr` output, not values, and are not checked. `help` and `version` still run whatever is set.
+A refused setting stops the command with exit status 2 and names the value and every place it can be set. So does a number that is not one or is out of range (`--port`, `--duration`, `--streams`, `--host-flows`, `--total-time`, `--ssh-jobs`, `--start-delay`); when it came from the plan, the message names the plan's key and the plan file too: `IPERF_STREAMS / --streams / streams= in the plan ./iperf_plan.conf must be a non-negative integer (got 'four')` (up to 2.13.2 it named only the flag and the variable). A refused host stops every command that contacts hosts (`status` included) with exit status 1 and lists every entry it refused; `gen` writes no plan from such a list. `--bind` and `--server-bind` are patterns matched against `ip addr` output, not values, and are not checked. `help` and `version` still run whatever is set.
 
 A run that an earlier version made with an id outside the set (`--run-id 'nightly run'`) can still be followed through `latest`, but no longer named with `--run-id`: rename its directory under `results/` to address it.
 
@@ -1089,7 +1131,10 @@ Hostnames are sanitized: `:`, `/`, `[`, `]`, whitespace are replaced with `_` so
 <!-- docs:completions -->
 ## Shell completions
 
-Tab-completion stubs for the subcommand and global flags live in `completions/`:
+Tab-completion stubs for the subcommand and global flags live in `completions/`.
+They complete both the installed `iperf-orchestrator` command and
+`iperf_orchestrator.sh` (up to 2.13.2 only the script's name, so Tab did
+nothing for the installed command):
 
 ```bash
 # bash
@@ -1100,6 +1145,18 @@ sudo cp completions/iperf_orchestrator.bash /etc/bash_completion.d/
 # zsh
 fpath+=("$PWD/completions")
 autoload -Uz compinit && compinit
+```
+
+`pip install` does not put these files on your machine: the wheel carries
+only the command. They are in the repository's `completions/` directory and
+in the source distribution on PyPI, which you can fetch for the version you
+have, then use as above from the directory it unpacks:
+
+```bash
+v=$(iperf-orchestrator --version | awk 'NR == 1 { print $2 }')
+python3 -m pip download --no-deps --no-binary :all: "iperf-orchestrator==$v"
+tar -xzf "iperf_orchestrator-$v.tar.gz" "iperf_orchestrator-$v/completions"
+cd "iperf_orchestrator-$v"
 ```
 
 <!-- docs:end -->

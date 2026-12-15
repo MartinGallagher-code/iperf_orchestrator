@@ -36,8 +36,17 @@ MUTATIONS=$(cat <<'TABLE'
 --- on every host$(_plan_origin) -- only the files
 +++ on every host -- only the files
 ### test_a_flag_is_not_attributed_to_the_plan
----     [ -n "${!g+x}" ] && [ "${!1-}" = "${!g}" ]
+---     [ -n "${!g+x}" ] && [ "${!1-}" = "${!g}" ] && ! _flag_gave "$1"
 +++     [ -n "${!g+x}" ]
+### test_empty_variables_leave_the_plan_named
+---         *)  set="${!var:-}" ;;
++++         *)  set="${!var+x}" ;;
+### test_allow_shared_remote_dir_from_the_plan_is_named
+---     _plan_gave IPERF_ALLOW_SHARED_REMOTE_DIR && parts+=("allow_shared_remote_dir=")
++++     :
+### test_a_flag_with_the_plans_value_is_not_attributed_to_the_plan
+---  && [ "${!1-}" = "${!g}" ] && ! _flag_gave "$1"
++++  && [ "${!1-}" = "${!g}" ]
 TABLE
 )
 export MUTATIONS

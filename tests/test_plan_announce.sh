@@ -110,6 +110,43 @@ test_a_flag_is_not_attributed_to_the_plan() {
     assert_not_contains "$RUN_STDERR" "remote_dir=, " || return 1
 }
 
+# An empty REMOTE_DIR or SSH_USER is unset (IO-027): the plan's value is
+# used, and named as the plan's. 2.13.2 deleted /tmp/iperf_orchestrator as
+# the local user instead, and named no remote_dir= or ssh_user=.
+test_empty_variables_leave_the_plan_named() {
+    hostile_plan_dir
+    install_fake_ssh
+    RUN_STDOUT=$(cd "$PLAN_DIR" && REMOTE_DIR= SSH_USER= PATH="$FAKE_BIN:$PATH" bash "$ORCH" clean 2>"$TEST_TMPDIR/stderr" </dev/null)
+    RUN_STDERR=$(cat "$TEST_TMPDIR/stderr")
+    assert_contains "$RUN_STDERR" "$TEST_TMPDIR/victim" || return 1
+    assert_contains "$RUN_STDERR" "(remote_dir=, ssh_user= and the host list from the plan ./iperf_plan.conf)" || return 1
+}
+
+# The permission for a group-writable REMOTE_DIR, from the plan, is named
+# with the other settings that came from it (IO-029).
+test_allow_shared_remote_dir_from_the_plan_is_named() {
+    hostile_plan_dir
+    install_fake_ssh
+    sed -i '1a # allow_shared_remote_dir=1' "$PLAN_DIR/iperf_plan.conf"
+    run_in "$PLAN_DIR" cleanup
+    assert_contains "$RUN_STDERR" "(remote_dir=, ssh_user=, allow_shared_remote_dir= and the host list from the plan ./iperf_plan.conf). Pass --yes" || return 1
+}
+
+# ... whatever its value: a flag that gives the plan's own value is the
+# user's too (IO-044). 2.13.2 compared values, and named the plan for it.
+test_a_flag_with_the_plans_value_is_not_attributed_to_the_plan() {
+    hostile_plan_dir
+    install_fake_ssh
+    run_in "$PLAN_DIR" --remote-dir "$TEST_TMPDIR/victim" --ssh-user victim --servers iperf_plan.conf cleanup
+    assert_contains "$RUN_STDERR" "cleanup will delete REMOTE_DIR $TEST_TMPDIR/victim" || return 1
+    assert_not_contains "$RUN_STDERR" "from the plan" || return 1
+    run_in "$PLAN_DIR" --remote-dir "$TEST_TMPDIR/victim" cleanup
+    assert_contains "$RUN_STDERR" "(ssh_user= and the host list from the plan ./iperf_plan.conf)" || return 1
+    # Without the flags, the plan is named, as before.
+    run_in "$PLAN_DIR" cleanup
+    assert_contains "$RUN_STDERR" "(remote_dir=, ssh_user= and the host list from the plan ./iperf_plan.conf)" || return 1
+}
+
 PLAN_TESTS=(
     test_plan_from_the_current_directory_is_announced_on_stderr
     test_a_named_plan_is_not_announced
@@ -118,6 +155,9 @@ PLAN_TESTS=(
     test_cleanup_names_the_plan_it_would_delete_from
     test_all_names_the_plan_it_will_delete_from
     test_a_flag_is_not_attributed_to_the_plan
+    test_empty_variables_leave_the_plan_named
+    test_allow_shared_remote_dir_from_the_plan_is_named
+    test_a_flag_with_the_plans_value_is_not_attributed_to_the_plan
 )
 for t in "${PLAN_TESTS[@]}"; do
     [ -n "${PLAN_ONLY:-}" ] && [ "$t" != "$PLAN_ONLY" ] && continue
