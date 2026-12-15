@@ -4,6 +4,104 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.14.0] - 2026-12-15
+
+The overlay export, fixed and extended (shared_tools tickets IO-067 to
+IO-071, found while writing the book on iperf-orchestrator): a host that
+never answered reads NO-DATA, a new overlay credits the relative score to
+the receiver, `iperf_asymmetry` is preset to the median, `iperf_achieved`
+is measured against the run's own `-b` (from a new `bandwidth` column in
+`iperf_results.csv`), and an ndjson overlay is JSON on every line.
+
+### Added
+
+- **`iperf_rel_median_in`: the relative score, credited to the receiver**
+  (IO-068). `iperf_rel_median` scores each direction against the run's
+  median and credits it to the sender only, so a host that is slow to
+  *receive* sends at full speed and read about 100% there, while its slow
+  directions were spread over its peers, one each, where the median hid
+  them. The new overlay is the same score credited to the receiver (the
+  sender is its `peer=`), with the same `rdbu` palette, 0-200% range and
+  `agg=median`. `iperf_rel_median` keeps its meaning; its label now says
+  "Sent throughput vs run median", the new one's "Received ...". On the
+  book's stand-in run, `node07` (every receive interrupt on CPU 0) reads
+  about 47% in it and 100% in `iperf_rel_median`. README's overlay table
+  and `--help-advanced` say which end each is credited to.
+- **`iperf_results.csv` has a `bandwidth` column** (IO-070): the `-b` rate
+  each test asked iperf2 for, as written (`2g`, `1000M`), read by
+  `parse-csv` from the `# cmd:` line of its log; empty without
+  `--bandwidth`. It comes after `test_start`, so no column moves, and
+  `parse-csv` run again on an older run's logs fills it in.
+
+### Fixed
+
+- **A host that never answered is `iperf_state=NO-DATA`, not `TESTED`**
+  (IO-067). In a mesh a host that was down, refused SSH or had no daemon
+  still has rows, because every peer's failed test to it names it, and
+  `export-overlay` marked it `TESTED`. A host that sent no test and had
+  none measured into it is now `NO-DATA`, with `iperf_ok_pct` and
+  `iperf_coverage` at 0, and stderr names it; a host that ran its own
+  tests stays `TESTED` even if all of them failed. README and
+  `--help-advanced` said such hosts are `iperf_status=NO-DATA`, a value
+  `iperf_status` never takes; they now say `iperf_state`, as the output
+  does. A layout or script that counts `TESTED` hosts sees fewer.
+- **`iperf_achieved` is measured against the run's own `-b`** (IO-070), not
+  the `--bandwidth` in force when the export runs. An export made later of
+  a run that used `--bandwidth` had no `iperf_achieved`; one given a
+  different `--bandwidth` scored every direction against the wrong rate
+  and named it in the `# -b target` header line. Each row is now scored
+  against the rate in its `bandwidth` column. An export whose
+  `--bandwidth` differs from the run's keeps the run's and says so on
+  stderr; a run that recorded no `-b` has no `iperf_achieved` whatever
+  `--bandwidth` says, and stderr says that too. A CSV with no `bandwidth`
+  column (written before this version) falls back to the export's
+  `--bandwidth`, as before.
+- **An ndjson overlay is JSON on every line** (IO-071). `--overlay-format
+  ndjson` wrote the text format's `#` header lines (version, run, mode,
+  counts, shape, test times, `-b` target, line rate) at the top of the
+  file, and always to stdout, so a program reading it as NDJSON failed on
+  the first line. The header now goes to stderr, ahead of the export's
+  counts; the file, or stdout, holds only `!test` and sample objects. The
+  layout viewer (4.1.0) loads it with no warnings; it reports any other
+  JSON line as one, which is why the header did not become JSON objects
+  in the file. A file appended to by an earlier version keeps its `#`
+  lines.
+
+### Changed
+
+- **`iperf_asymmetry` is preset to `agg=median`, not `max`** (IO-069). It
+  is credited to both hosts of a pair, and in a full mesh every host
+  shares a pair with a lopsided host, so `max` painted every host with
+  that one pair's gap (seven of the eight stand-in hosts at about 53%)
+  and the host at fault looked like the rest. With the median, the
+  stand-in's `node07` reads about 53% and the others under 1% (`node08`,
+  with one damaged path, 20%). Only the preset changes; `max` in the
+  viewer still shows the most lopsided pair on each host, and README says
+  so, and where a single bad pair between two healthy hosts shows.
+
+### Tests
+
+- `tests/test_export_overlay.sh` (IO-067): a host that is the target of
+  two failed tests and the source of none is `iperf_state=NO-DATA` with
+  `iperf_ok_pct` and `iperf_coverage` 0 (fails on 2.13.2); a host whose
+  own tests all failed stays `TESTED`.
+- `tests/test_export_overlay.sh` (IO-068): a host that receives at half
+  the rate of the rest reads 50 per peer in `iperf_rel_median_in` and 100
+  in `iperf_rel_median`, with the same preset and labels that say which
+  end (fails on 2.13.2).
+- `tests/test_export_overlay.sh` (IO-069): the `!test iperf_asymmetry`
+  line carries `agg=median` (fails on 2.13.2).
+- `tests/test_export_overlay.sh` (IO-070): on the sandbox ssh, two hosts,
+  `--bandwidth 2g run-tests`, `collect-results` and `parse-csv`, then an
+  export with no `--bandwidth` has `iperf_achieved` at 50% and the
+  `# -b target 2g` header; a CSV recording 2g exported with
+  `IPERF_BANDWIDTH=1g` scores against 2g and says so on stderr, and with
+  the rate blanked has no `iperf_achieved` and says why (both fail on
+  2.13.2).
+- `tests/test_export_overlay.sh` (IO-071): an ndjson export to a file,
+  appended to, and to `-` passes `json.loads` on every line, and the
+  header lines are on stderr (fails on 2.13.2).
+
 ## [2.13.2] - 2026-12-02
 
 Cleanup no longer hangs on hosts whose accounts come from a directory

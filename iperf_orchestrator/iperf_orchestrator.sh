@@ -50,7 +50,7 @@ PROG="${IPERF_ORCH_PROG:-$0}"
 
 # Reported by --version / the version subcommand. Keep in sync with the
 # version in pyproject.toml and iperf_orchestrator/__init__.py.
-ORCH_VERSION="2.13.2"
+ORCH_VERSION="2.14.0"
 # Copyright holder and license, mirroring the file header, LICENSE, and
 # pyproject.toml. --version prints these in the conventional GNU layout:
 # program + version on line 1 (so scripts can still parse it), then the
@@ -1590,7 +1590,8 @@ GLOBAL FLAGS (override env vars; both --flag value and --flag=value work):
     --overlay-out FILE         Overlay destination ('-' = stdout; default
                                <run-dir>/iperf_overlay.tsv). Implies --overlay.
     --overlay-format FMT       'tsv' or 'ndjson' (default: from the destination's
-                               extension, else tsv).
+                               extension, else tsv). ndjson is JSON on every
+                               line; its '#' header goes to stderr.
     --overlay-map FILE         '<host> <element>' lines renaming each test host to
                                its layout element, for when the server list and
                                the .dc file disagree (IPs vs hostnames).
@@ -1696,7 +1697,10 @@ ANALYSIS:
                              throughput  iperf_mbps_out / _in per direction,
                                          iperf_mbps_duplex per host
                              relative    iperf_rel_median (each direction vs
-                                         the run's own median) and
+                                         the run's own median, credited to
+                                         the sender), iperf_rel_median_in
+                                         (the same, credited to the
+                                         receiver) and
                                          iperf_asymmetry (the gap between a
                                          pair's two directions)
                              reliability iperf_status OK/FAIL and
@@ -1706,15 +1710,18 @@ ANALYSIS:
                                          _sys / _user / _idle_floor per host
                              volume      iperf_gbytes per host,
                                          iperf_line_util with --overlay-line-rate,
-                                         iperf_achieved against a -b target
+                                         iperf_achieved against the -b the
+                                         run's tests asked for
                              coverage    iperf_state (TESTED / NO-DATA),
                                          iperf_coverage against the planned
                                          peers, iperf_tests per host
                              wiring      iperf_bind_iface, when --bind was used
-                           Hosts in the server list that produced no rows at
-                           all are exported as iperf_status=NO-DATA with 0%
-                           coverage, so a host that never answered is visible
-                           rather than simply absent.
+                           A host that never answered -- it sent no test and
+                           none sent to it measured, or it is in the server
+                           list and produced no rows at all -- is exported as
+                           iperf_state=NO-DATA with iperf_ok_pct and
+                           iperf_coverage at 0, so it is visible rather than
+                           simply absent or marked TESTED.
                            Writes <run-dir>/iperf_overlay.tsv unless
                            --overlay-out says otherwise; see the --overlay-*
                            flags above.
@@ -3210,6 +3217,7 @@ def make_blank_row(pair_a, pair_b, src, dst, base, status, error="", header=None
         "parallel_streams": h.get("parallel", ""),
         "bind_iface": h.get("bind_iface", ""),
         "bind_ip": h.get("bind_ip", ""),
+        "bandwidth": h.get("bandwidth", ""),
         "bytes_transferred": "", "bps": "", "mbps": "",
         "src_port": "", "dst_port": "",
         "pair_a": pair_a, "pair_b": pair_b,
@@ -3233,6 +3241,13 @@ for path in sorted(glob.glob(os.path.join(results_dir, "iperf_test_*.log"))):
     for line in lines:
         if line.startswith("#"):
             header.update(parse_header(line))
+            # The -b rate this test asked iperf2 for, from the command the
+            # run script recorded ('# cmd: iperf -c ... -b 2g ...'), so the
+            # row says what it was asked for: export-overlay measures
+            # iperf_achieved against it.
+            words = line.split()
+            if words[:2] == ["#", "cmd:"] and "-b" in words[:-1]:
+                header.setdefault("bandwidth", words[words.index("-b") + 1])
             continue
         if not line.strip():
             continue
@@ -3426,6 +3441,7 @@ for path in sorted(glob.glob(os.path.join(results_dir, "iperf_test_*.log"))):
             "parallel_streams": header.get("parallel", ""),
             "bind_iface": header.get("bind_iface", ""),
             "bind_ip": header.get("bind_ip", ""),
+            "bandwidth": header.get("bandwidth", ""),
             "bytes_transferred": nbytes, "bps": bps_f, "mbps": mbps,
             "src_port": src_port, "dst_port": dst_port,
             "pair_a": pair_a, "pair_b": pair_b,
@@ -3455,11 +3471,13 @@ if not rows:
 # is the epoch the generated run script stamped just before invoking
 # iperf, which is what make-pivot/make-heatmap use to tell concurrent
 # flows apart from repeated probes -- see the aggregation note there.
+# bandwidth (the test's -b rate, blank without one) comes after it, for the
+# same reason.
 cols = ["timestamp","source","target","status","protocol","duration_s",
         "parallel_streams","bind_iface","bind_ip",
         "bytes_transferred","bps","mbps",
         "src_port","dst_port","pair_a","pair_b","filename","error",
-        "test_start"]
+        "test_start","bandwidth"]
 
 with open(out_csv, "w", newline="") as f:
     w = csv.DictWriter(f, fieldnames=cols)
@@ -4547,6 +4565,8 @@ cmd_doctor() {
 #
 #   iperf_rel_median  each direction against the run's own median, so a bad
 #                     link stands out whatever the fabric's absolute speed is
+#                     (credited to the sender; iperf_rel_median_in credits
+#                     the receiver, so a host slow to receive shows too)
 #   iperf_asymmetry   the gap between a pair's two directions -- the shape a
 #                     duplex mismatch or one-way congestion makes
 #   iperf_ok_pct      how much of a host's mesh actually measured, so a host
@@ -4674,7 +4694,7 @@ bandwidth   = sys.argv[19].strip()
 # on an element's slice when several overlays are shown at once.
 ORDER = [
     "mbps_out", "mbps_in", "mbps_duplex", "gbytes",
-    "line_util", "rel_median", "asymmetry",
+    "line_util", "rel_median", "rel_median_in", "asymmetry",
     "achieved", "state", "status", "fail_kind", "ok_pct", "peers",
     "coverage", "tests",
     "cpu_peak", "cpu_mean", "cpu_softirq",
@@ -4712,25 +4732,39 @@ TESTS = {
     # every host talks to the slow host, so every host's *worst* direction is
     # the one to it -- aggregating with min paints the whole floor red and
     # leaves the sick host indistinguishable from its neighbours. A host that
-    # is itself slow has all of its directions slow, so its median drops while
-    # a healthy host with one bad peer stays near 100%. That is the difference
-    # between "I am slow" and "I have a slow peer", which is the question this
-    # overlay exists to answer. (Switch it to min in the viewer when you do
-    # want the worst link anywhere.)
+    # is itself slow to send has all of its directions slow, so its median
+    # drops while a healthy host with one bad peer stays near 100%. That is the
+    # difference between "I am slow" and "I have a slow peer", which is the
+    # question this overlay exists to answer. (Switch it to min in the viewer
+    # when you do want the worst link anywhere.)
+    #
+    # Credited to the sender only. A host that is slow to *receive* sends at
+    # full speed, so it reads ~100% here and its slow directions land on its
+    # peers, one each, where the median hides them -- rel_median_in is the
+    # same score credited to the receiver, which is where that host shows.
     "rel_median": [
         ("unit", "%"), ("higher", "good"), ("palette", "rdbu"),
         ("min", "0"), ("max", "200"), ("agg", "median"), ("decimals", "0"),
-        ("short", "REL"), ("label", "Throughput vs run median")],
-    # agg=max so a collapsed rack shows its most lopsided pair, not an
-    # average that hides it.
+        ("short", "REL"), ("label", "Sent throughput vs run median")],
+    "rel_median_in": [
+        ("unit", "%"), ("higher", "good"), ("palette", "rdbu"),
+        ("min", "0"), ("max", "200"), ("agg", "median"), ("decimals", "0"),
+        ("short", "RELIN"), ("label", "Received throughput vs run median")],
+    # agg=median, for the reason rel_median gives against min: on a full
+    # mesh every host shares a pair with a lopsided host, so max paints every
+    # host with that pair's gap and the host at fault looks like the rest.
+    # Its own pairs are all lopsided, so its median stands out. (Switch it to
+    # max in the viewer for the most lopsided pair on each host.)
     "asymmetry": [
         ("unit", "%"), ("higher", "bad"), ("min", "0"), ("max", "100"),
-        ("agg", "max"), ("decimals", "0"),
+        ("agg", "median"), ("decimals", "0"),
         ("short", "ASYM"), ("label", "Direction asymmetry within a pair")],
     # What was asked for versus what arrived: with --bandwidth, iperf2 was
     # told to aim at a rate, and falling short of it is a finding whatever
-    # the NIC could have done. (matrix_orchestrator exports the same idea as
-    # mx_achieved, against its target pps.)
+    # the NIC could have done. The rate is the run's own, as each test's log
+    # recorded it, not whatever --bandwidth says at export time.
+    # (matrix_orchestrator exports the same idea as mx_achieved, against its
+    # target pps.)
     "achieved": [
         ("unit", "%"), ("higher", "good"), ("min", "0"), ("max", "100"),
         ("agg", "median"), ("decimals", "0"),
@@ -4929,7 +4963,7 @@ def target_mbps(spec):
         return None
 
 
-target_rate = target_mbps(bandwidth)
+target_rate = target_mbps(bandwidth)    # the export's --bandwidth, not the run's
 
 EXPECTED_PEERS = {}
 for item in peer_counts.split(","):
@@ -5000,6 +5034,10 @@ with io.open(results_csv, "r", encoding="utf-8-sig", newline="") as handle:
     # Pre-2.0 CSVs (and hand-made ones) have no status column; there, a row
     # that carries a number is a row that succeeded.
     has_status = "status" in fields
+    # The -b rate each test asked for is the run's own record (parse-csv's
+    # bandwidth column, from the test log). A CSV from before it has no such
+    # column, and there --bandwidth at export time is all there is to go on.
+    has_rate = "bandwidth" in fields
     for row in reader:
         source = (row.get("source") or "").strip()
         target = (row.get("target") or "").strip()
@@ -5008,6 +5046,7 @@ with io.open(results_csv, "r", encoding="utf-8-sig", newline="") as handle:
         status = (row.get("status") or "").strip()
         mbps = number(row.get("mbps"))
         ok = (status == "OK") if has_status else (mbps is not None)
+        rate_spec = (row.get("bandwidth") or "").strip() if has_rate else bandwidth
         rows.append({
             "source": source, "target": target, "status": status,
             "mbps": mbps if ok else None,
@@ -5025,6 +5064,8 @@ with io.open(results_csv, "r", encoding="utf-8-sig", newline="") as handle:
             "ip": (row.get("bind_ip") or "").strip(),
             "error": (row.get("error") or "").strip(),
             "log": (row.get("filename") or "").strip(),
+            "rate_spec": rate_spec,
+            "rate": target_mbps(rate_spec),
         })
 
 # --overlay-window: the last N seconds of the run only. A long rolling run
@@ -5043,6 +5084,21 @@ if window > 0:
 measured = [r for r in rows if r["ok"]]
 failed = len(rows) - len(measured)
 run_median = median([r["mbps"] for r in measured])
+
+
+def specs_of(some_rows, scored=True):
+    """The -b rates these rows asked for, each once, in first-seen order:
+    only the plain rates iperf_achieved can be scored against, unless
+    scored=False."""
+    specs = []
+    for r in some_rows:
+        if r["rate_spec"] and (r["rate"] or not scored) \
+                and r["rate_spec"] not in specs:
+            specs.append(r["rate_spec"])
+    return specs
+
+
+achieved_specs = specs_of(measured)     # what iperf_achieved is scored against
 
 
 def modal(key):
@@ -5165,10 +5221,13 @@ for row in rows:
     if run_median:
         emit("rel_median", row["source"],
              trim(row["mbps"] / run_median * 100.0), extras[:1])
+        emit("rel_median_in", row["target"],
+             trim(row["mbps"] / run_median * 100.0),
+             ["peer=" + target_for(row["source"])])
     if line_rate:
         emit("line_util", row["source"],
              trim(row["mbps"] / line_rate * 100.0), extras[:1])
-    if target_rate:
+    if row["rate"]:
         # -b caps each of a test's -P streams, and a row is the test's SUM,
         # so what iperf2 was asked to send is the rate times the streams.
         try:
@@ -5176,7 +5235,7 @@ for row in rows:
         except ValueError:
             streams = 1
         emit("achieved", row["source"],
-             trim(row["mbps"] / (target_rate * streams) * 100.0), extras[:1])
+             trim(row["mbps"] / (row["rate"] * streams) * 100.0), extras[:1])
 
 # Asymmetry: how far apart a pair's two directions are, as a percentage of the
 # faster one. A clean link is a few percent; a duplex mismatch or a congested
@@ -5235,6 +5294,7 @@ for row in measured:
 
 # What fraction of a host's own directions produced a number. A host whose
 # mesh half failed reads 50% here even when its one good link is fast.
+unanswered = []     # hosts named only by failed tests aimed at them
 for host in hosts:
     halves = []
     if sent_total[host]:
@@ -5257,7 +5317,15 @@ for host in hosts:
              ["of=%d" % planned])
     if sent_total[host] or recv_total[host]:
         emit("tests", host, "%d" % (sent_total[host] + recv_total[host]))
-        emit("state", host, "TESTED")
+        # In a mesh a host that was down still has rows -- every peer's
+        # failed test to it names it -- but it sent no test and nothing sent
+        # to it measured: it never answered, so it is NO-DATA, not TESTED.
+        # A host that ran its own tests stays TESTED even if all failed.
+        if sent_total[host] or recv_ok[host]:
+            emit("state", host, "TESTED")
+        else:
+            unanswered.append(host)
+            emit("state", host, "NO-DATA")
     if byte_total[host]:
         emit("gbytes", host, trim(byte_total[host] / 1e9),
              ["flows=%d" % len(carried[host])])
@@ -5273,8 +5341,8 @@ for host in hosts:
 # they are simply absent from the results file, and an absent element on a
 # floor plan reads as "not part of this test" -- the one reading that is
 # certainly wrong. iperf_state=NO-DATA says the host was asked and never
-# answered, and 0% success puts it on the same numeric overlay as every other
-# broken host.
+# answered (as for an `unanswered` host above), and 0% success puts it on the
+# same numeric overlay as every other broken host.
 silent = []
 for host in expected:
     if host not in host_seen:
@@ -5401,11 +5469,13 @@ def header_lines():
     if window > 0:
         lines.append("# window: the last %ds of the run (%d earlier test(s) "
                      "left out)" % (window, windowed))
-    if target_rate:
-        lines.append("# -b target %s = %g Mb/s per stream (iperf2 reads "
+    if achieved_specs:
+        lines.append("# -b target %s per stream (iperf2 reads "
                      "k/m/g as 10^3/10^6/10^9 and K/M/G as 2^10/2^20/2^30): "
                      "iperf_achieved is measured against it times each "
-                     "test's streams" % (bandwidth, target_rate))
+                     "test's streams"
+                     % ", ".join("%s = %g Mb/s" % (spec, target_mbps(spec))
+                                 for spec in achieved_specs))
     if line_rate:
         lines.append("# line rate %g Mb/s: throughput overlays are scaled "
                      "absolutely and iperf_line_util is included"
@@ -5445,8 +5515,17 @@ def ndjson_lines():
 
 lines = ndjson_lines() if fmt == "ndjson" else tsv_lines()
 
+# The text format opens with its '#' header, which the viewer skips. NDJSON is
+# JSON on every line, and a reader of it would choke on a '#' one, so there
+# the header goes to stderr, ahead of the counts below, wherever the samples go.
+head = header_lines()
+if fmt == "ndjson":
+    for line in head:
+        sys.stderr.write(line + "\n")
+    head = []
+
 if out_path == "-":
-    for line in header_lines() + lines:
+    for line in head + lines:
         sys.stdout.write(line + "\n")
 else:
     existing = os.path.exists(out_path) and os.path.getsize(out_path) > 0
@@ -5460,12 +5539,8 @@ else:
     with io.open(out_path, "a" if append else "w", encoding="utf-8") as handle:
         if needs_newline:
             handle.write(u"\n")
-        # A '#' header is fine in the text format and the viewer explicitly
-        # ignores one above JSON -- but not between NDJSON records, so an
-        # appended ndjson gets none.
-        if fmt != "ndjson" or not (append and existing):
-            for line in header_lines():
-                handle.write(line + u"\n")
+        for line in head:
+            handle.write(line + u"\n")
         for line in lines:
             handle.write(line + u"\n")
 
@@ -5482,6 +5557,34 @@ if silent:
                      "no rows at all; exported as iperf_state=NO-DATA with 0%% "
                      "coverage so they are visible rather than absent: %s\n"
                      % (len(silent), " ".join(sorted(silent)[:8])))
+
+
+# The rate a run asked for is the run's, not the export's: say so when the
+# export's own --bandwidth would have told a different story.
+def same_rate(spec):
+    if spec == bandwidth:
+        return True
+    rate = target_mbps(spec)
+    return (rate is not None and target_rate is not None
+            and abs(rate - target_rate) <= 1e-9 * target_rate)
+
+
+recorded_specs = specs_of(rows, scored=False)
+if has_rate and bandwidth and not recorded_specs:
+    sys.stderr.write("export-overlay: the run recorded no -b rate, so there "
+                     "is no iperf_achieved; --bandwidth %s is not what its "
+                     "tests asked for\n" % bandwidth)
+elif has_rate and bandwidth and not all(same_rate(spec)
+                                        for spec in recorded_specs):
+    sys.stderr.write("export-overlay: --bandwidth %s is not the -b this run "
+                     "asked iperf2 for (%s); iperf_achieved is measured "
+                     "against the run's own rate\n"
+                     % (bandwidth, ", ".join(recorded_specs)))
+if unanswered:
+    sys.stderr.write("export-overlay: %d host(s) sent no test and had none "
+                     "measured into them (unreachable, down, no daemon); "
+                     "exported as iperf_state=NO-DATA: %s\n"
+                     % (len(unanswered), " ".join(sorted(unanswered)[:8])))
 if untimed:
     sys.stderr.write("export-overlay: %d host(s) have no test_start/duration "
                      "in the csv, so iperf_mbps_duplex is left out for them "

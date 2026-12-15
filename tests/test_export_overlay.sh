@@ -141,6 +141,42 @@ test_export_overlay_writes_ndjson() {
     assert_eq "$lines" "$braces" "every non-comment line is its own object" || return 1
 }
 
+# every_line_is_json FILE: each line parses as JSON (a reader of NDJSON
+# parses every line; a '#' header is not JSON).
+every_line_is_json() {
+    python3 - "$1" <<'PY'
+import json, sys
+with open(sys.argv[1]) as handle:
+    for number, line in enumerate(handle, 1):
+        try:
+            json.loads(line)
+        except ValueError as exc:
+            sys.exit("line %d is not JSON (%s): %s" % (number, exc, line.rstrip()))
+PY
+}
+
+test_export_overlay_ndjson_is_json_on_every_line() {
+    write_csvs
+    write_server_list hostA hostB hostC hostD >/dev/null
+    local out="$TEST_TMPDIR/overlay.ndjson"
+    bash "$ORCH" export-overlay --overlay-out "$out" --overlay-line-rate 10000 2>"$TEST_TMPDIR/err"
+    every_line_is_json "$out" || return 1
+    # Appending keeps it so.
+    bash "$ORCH" export-overlay --overlay-out "$out" --overlay-append 2>/dev/null
+    every_line_is_json "$out" || return 1
+    bash "$ORCH" export-overlay --overlay-out - --overlay-format ndjson \
+        >"$TEST_TMPDIR/stdout.ndjson" 2>"$TEST_TMPDIR/err2"
+    every_line_is_json "$TEST_TMPDIR/stdout.ndjson" || return 1
+    # What the header says is not lost: it goes to stderr.
+    local err; err="$(cat "$TEST_TMPDIR/err")"
+    assert_contains "$err" "# iperf-orchestrator " "the header's first line is on stderr" || return 1
+    assert_contains "$err" "# run test-run, mode " "the run and its mode" || return 1
+    assert_contains "$err" "# line rate 10000 Mb/s" "the line rate" || return 1
+    assert_contains "$err" "1 host(s) in the server list produced no rows at all: hostD" \
+        "the hosts that produced no rows" || return 1
+    assert_contains "$(cat "$TEST_TMPDIR/err2")" "# run test-run, mode " "to stdout as well as to a file" || return 1
+}
+
 test_export_overlay_appends_instead_of_replacing() {
     write_csvs
     local out="$TEST_TMPDIR/nightly.tsv"
@@ -233,6 +269,40 @@ test_export_overlay_scores_each_direction_against_the_run_median() {
     # results file by either tool read alike and neither turns into 1.2e+06.
     assert_eq "113.6" "$fast" "the fast direction reads above the median" || return 1
     assert_eq "90.91" "$slow" "the slow one reads below it" || return 1
+}
+
+# h3 receives at half speed and sends at full speed: every direction into it
+# is 500, every other one 1000, so the run's median is 1000.
+test_export_overlay_scores_what_a_host_receives_against_the_run_median() {
+    local run_dir; run_dir="$(RUN_DIR)"
+    mkdir -p "$run_dir"
+    ln -sfn "$IPERF_RUN_ID" "$RESULTS_BASE/latest"
+    cat > "$run_dir/iperf_results.csv" <<'CSV'
+timestamp,source,target,status,protocol,duration_s,parallel_streams,bind_iface,bind_ip,bytes_transferred,bps,mbps,src_port,dst_port,pair_a,pair_b,filename,error,test_start
+20260101120000,h1,h2,OK,TCP,10,1,,,,,1000.0,54321,5001,h1,h2,h1_to_h2.log,,1767268800
+20260101120000,h2,h1,OK,TCP,10,1,,,,,1000.0,54321,5001,h2,h1,h2_to_h1.log,,1767268800
+20260101120000,h1,h3,OK,TCP,10,1,,,,,500.0,54321,5001,h1,h3,h1_to_h3.log,,1767268800
+20260101120000,h3,h1,OK,TCP,10,1,,,,,1000.0,54321,5001,h3,h1,h3_to_h1.log,,1767268800
+20260101120000,h2,h3,OK,TCP,10,1,,,,,500.0,54321,5001,h2,h3,h2_to_h3.log,,1767268800
+20260101120000,h3,h2,OK,TCP,10,1,,,,,1000.0,54321,5001,h3,h2,h3_to_h2.log,,1767268800
+CSV
+    local out samples
+    out="$(bash "$ORCH" export-overlay --overlay-out - 2>/dev/null)"
+    samples="$(printf '%s\n' "$out" | samples_of)"
+    # Credited to the receiver, h3's slowness shows on h3, once per peer...
+    assert_contains "$samples" "iperf_rel_median_in	h3	50	peer=h1" "received from h1 at half the median" || return 1
+    assert_contains "$samples" "iperf_rel_median_in	h3	50	peer=h2" "and from h2" || return 1
+    # ...where the sender-only overlay reads h3 as healthy: it sends at speed.
+    local sent
+    sent=$(printf '%s\n' "$samples" | awk -F'\t' '$1=="iperf_rel_median" && $2=="h3" {print $3}' | sort -u)
+    assert_eq "100" "$sent" "iperf_rel_median, sender only, reads h3 at 100" || return 1
+    # Declared like iperf_rel_median, and each label says which end it is.
+    local meta_in meta_out
+    meta_in=$(printf '%s\n' "$out" | awk -F'\t' '$1=="!test" && $2=="iperf_rel_median_in"')
+    meta_out=$(printf '%s\n' "$out" | awk -F'\t' '$1=="!test" && $2=="iperf_rel_median"')
+    assert_contains "$meta_in" "palette=rdbu	min=0	max=200	agg=median" "the same scale and preset" || return 1
+    assert_contains "$meta_in" 'label="Received throughput vs run median"' "credited to the receiver" || return 1
+    assert_contains "$meta_out" 'label="Sent throughput vs run median"' "credited to the sender" || return 1
 }
 
 test_export_overlay_measures_pair_asymmetry_both_ways() {
@@ -373,6 +443,11 @@ test_export_overlay_metadata_pins_percentages_to_a_real_scale() {
     local rel_agg
     rel_agg=$(printf '%s\n' "$meta" | awk -F'\t' '$2=="iperf_rel_median"' | grep -o 'agg=[a-z]*')
     assert_eq "agg=median" "$rel_agg" "relative throughput aggregates by median" || return 1
+    # The same trap with max: every host shares a pair with a lopsided host,
+    # so max paints them all with that pair's gap. The median finds the host.
+    local asym_agg
+    asym_agg=$(printf '%s\n' "$meta" | awk -F'\t' '$2=="iperf_asymmetry"' | grep -o 'agg=[a-z]*')
+    assert_eq "agg=median" "$asym_agg" "pair asymmetry aggregates by median" || return 1
     # The relative overlay diverges around 100%: faster and slower read
     # differently, not just "more is bluer".
     assert_contains "$meta" "palette=rdbu	min=0	max=200" "relative throughput diverges at 100" || return 1
@@ -423,6 +498,49 @@ test_export_overlay_shows_hosts_that_never_reported() {
     local ghost
     ghost=$(printf '%s\n' "$samples" | grep -c '^iperf_mbps.*hostD' || true)
     assert_eq "0" "$ghost" "a silent host gets no throughput samples" || return 1
+}
+
+# A host that was down in a mesh is not absent from the CSV: every peer's
+# failed test to it names it. h3 here sent nothing and nothing reached it.
+write_down_host_csv() {
+    local run_dir; run_dir="$(RUN_DIR)"
+    mkdir -p "$run_dir"
+    ln -sfn "$IPERF_RUN_ID" "$RESULTS_BASE/latest"
+    cat > "$run_dir/iperf_results.csv" <<'CSV'
+timestamp,source,target,status,protocol,duration_s,parallel_streams,bind_iface,bind_ip,bytes_transferred,bps,mbps,src_port,dst_port,pair_a,pair_b,filename,error,test_start
+20260101120000,h1,h2,OK,TCP,10,1,,,1250000000,1000000000,1000.0,54321,5001,h1,h2,h1_to_h2.log,,1767268800
+20260101120000,h2,h1,OK,TCP,10,1,,,1250000000,1000000000,1000.0,54321,5001,h2,h1,h2_to_h1.log,,1767268800
+20260101120000,h1,h3,NO_SUMMARY,TCP,10,1,,,,,,,,h1,h3,h1_to_h3.log,connect failed: No route to host,1767268800
+20260101120000,h2,h3,NO_SUMMARY,TCP,10,1,,,,,,,,h2,h3,h2_to_h3.log,connect failed: No route to host,1767268800
+CSV
+}
+
+test_export_overlay_marks_a_host_that_never_answered_no_data() {
+    write_down_host_csv
+    write_server_list h1 h2 h3 >/dev/null
+    local samples err
+    samples="$(bash "$ORCH" export-overlay --overlay-out - 2>"$TEST_TMPDIR/err" | samples_of)"
+    err="$(cat "$TEST_TMPDIR/err")"
+    # h3 is the target of two failed tests and the source of none: it never
+    # answered, whatever the rows that name it say.
+    assert_contains "$samples" "iperf_state	h3	NO-DATA" "a host that never answered is NO-DATA" || return 1
+    assert_not_contains "$samples" "iperf_state	h3	TESTED" "not TESTED" || return 1
+    assert_contains "$samples" "iperf_ok_pct	h3	0	sent=0/0	recv=0/2" "its success rate stays 0" || return 1
+    assert_contains "$samples" "iperf_coverage	h3	0	of=2" "and so does its coverage" || return 1
+    assert_contains "$samples" "iperf_state	h1	TESTED" "a host that ran is still TESTED" || return 1
+    assert_contains "$err" "exported as iperf_state=NO-DATA: h3" "stderr names it" || return 1
+}
+
+test_export_overlay_keeps_a_host_whose_own_tests_all_failed_tested() {
+    write_down_host_csv
+    # h4 ran its tests, and every one of them failed: it answered, so it is
+    # TESTED, and its 0% success rate says the rest.
+    printf '%s\n' "20260101120000,h4,h1,NO_SUMMARY,TCP,10,1,,,,,,,,h4,h1,h4_to_h1.log,no summary line,1767268800" \
+        >> "$(RUN_DIR)/iperf_results.csv"
+    local samples
+    samples="$(bash "$ORCH" export-overlay --overlay-out - 2>/dev/null | samples_of)"
+    assert_contains "$samples" "iperf_state	h4	TESTED" "a host whose own tests all failed stays TESTED" || return 1
+    assert_contains "$samples" "iperf_ok_pct	h4	0	sent=0/1	recv=0/0" "with 0% success" || return 1
 }
 
 test_export_overlay_scales_absolutely_against_a_line_rate() {
@@ -543,6 +661,50 @@ test_export_overlay_reads_the_plan_bandwidth_the_way_iperf2_does() {
         "the header says what 1000M meant" || return 1
 }
 
+# The rate is the run's: the -b each test asked for, as parse-csv read it
+# from the test log into the CSV's bandwidth column. An export made later,
+# with no --bandwidth of its own, still has iperf_achieved.
+test_export_overlay_scores_a_real_run_against_its_own_rate() {
+    install_sandbox_ssh
+    write_server_list h1 h2 >/dev/null
+    PATH="$FAKE_BIN:$PATH" run_orch --start-delay 0 --duration 10 --bandwidth 2g run-tests
+    assert_status 0 "$RUN_RC" "run-tests --bandwidth 2g should succeed" || { echo "$RUN_OUT" >&2; return 1; }
+    PATH="$FAKE_BIN:$PATH" run_orch collect-results
+    assert_status 0 "$RUN_RC" "collect-results should succeed" || { echo "$RUN_OUT" >&2; return 1; }
+    run_orch parse-csv
+    assert_status 0 "$RUN_RC" "parse-csv should succeed" || { echo "$RUN_OUT" >&2; return 1; }
+    local out samples
+    out="$(env -u IPERF_BANDWIDTH bash "$ORCH" export-overlay --overlay-out - 2>/dev/null)"
+    samples="$(printf '%s\n' "$out" | samples_of)"
+    # The sandbox iperf reports 1000 Mb/s: half of the 2g each test asked for.
+    assert_contains "$samples" "iperf_achieved	h1	50	peer=h2" "scored against the run's 2g" || return 1
+    assert_contains "$samples" "iperf_achieved	h2	50	peer=h1" "both directions" || return 1
+    assert_contains "$out" "# -b target 2g = 2000 Mb/s per stream" "the header names the run's rate" || return 1
+}
+
+test_export_overlay_keeps_the_runs_rate_over_its_own_bandwidth() {
+    write_csvs
+    # The same rows, each recording the 2g rate its test asked for.
+    local csv; csv="$(RUN_DIR)/iperf_results.csv"
+    sed -i -e '1s/$/,bandwidth/' -e '2,$s/$/,2g/' "$csv"
+    local out err
+    out="$(IPERF_BANDWIDTH=1g bash "$ORCH" export-overlay --overlay-out - 2>"$TEST_TMPDIR/err")"
+    err="$(cat "$TEST_TMPDIR/err")"
+    # 1000 Mb/s of 2g is 50%; of the export's own 1g it would be 100%.
+    assert_contains "$(printf '%s\n' "$out" | samples_of)" "iperf_achieved	hostA	50	peer=hostB" \
+        "scored against the run's 2g, not the export's 1g" || return 1
+    assert_contains "$out" "# -b target 2g = 2000 Mb/s per stream" "the header names the run's rate" || return 1
+    assert_contains "$err" "--bandwidth 1g is not the -b this run asked iperf2 for (2g)" \
+        "and stderr says the two differ" || return 1
+    # A run that asked for no rate has no iperf_achieved, whatever the
+    # export's --bandwidth says -- and stderr says why.
+    sed -i -e '2,$s/,2g$/,/' "$csv"
+    out="$(IPERF_BANDWIDTH=1g bash "$ORCH" export-overlay --overlay-out - 2>"$TEST_TMPDIR/err")"
+    assert_not_contains "$out" "iperf_achieved" "no -b in the run, no iperf_achieved" || return 1
+    assert_not_contains "$out" "# -b target" "and no target in the header" || return 1
+    assert_contains "$(cat "$TEST_TMPDIR/err")" "the run recorded no -b rate" "stderr says so" || return 1
+}
+
 test_export_overlay_scores_the_rate_against_every_stream() {
     local run_dir; run_dir="$(RUN_DIR)"
     mkdir -p "$run_dir"
@@ -602,6 +764,7 @@ run_test test_export_overlay_writes_the_run_directory_file
 run_test test_export_overlay_writes_stdout_without_log_noise
 run_test test_export_overlay_never_invents_zero_for_a_failed_direction
 run_test test_export_overlay_scores_each_direction_against_the_run_median
+run_test test_export_overlay_scores_what_a_host_receives_against_the_run_median
 run_test test_export_overlay_measures_pair_asymmetry_both_ways
 run_test test_export_overlay_reports_how_much_of_each_host_measured
 run_test test_export_overlay_totals_the_duplex_load_per_host
@@ -610,6 +773,8 @@ run_test test_export_overlay_omits_duplex_it_cannot_know
 run_test test_export_overlay_colours_failures_by_kind
 run_test test_export_overlay_records_the_bound_interface
 run_test test_export_overlay_shows_hosts_that_never_reported
+run_test test_export_overlay_marks_a_host_that_never_answered_no_data
+run_test test_export_overlay_keeps_a_host_whose_own_tests_all_failed_tested
 run_test test_export_overlay_scales_absolutely_against_a_line_rate
 run_test test_export_overlay_totals_the_data_carried
 run_test test_export_overlay_measures_coverage_against_the_planned_peers
@@ -618,6 +783,8 @@ run_test test_export_overlay_scores_against_the_requested_rate
 run_test test_export_overlay_reads_the_rate_suffix_the_way_iperf2_does
 run_test test_export_overlay_reads_the_plan_bandwidth_the_way_iperf2_does
 run_test test_export_overlay_scores_the_rate_against_every_stream
+run_test test_export_overlay_scores_a_real_run_against_its_own_rate
+run_test test_export_overlay_keeps_the_runs_rate_over_its_own_bandwidth
 run_test test_export_overlay_namespaces_two_runs_for_comparison
 run_test test_export_overlay_window_keeps_only_recent_tests
 run_test test_export_overlay_writes_numbers_a_person_can_grep
@@ -627,6 +794,7 @@ run_test test_export_overlay_header_records_the_run_shape
 run_test test_export_overlay_reduce_collapses_to_one_sample_per_host
 run_test test_export_overlay_maps_and_prefixes_targets
 run_test test_export_overlay_writes_ndjson
+run_test test_export_overlay_ndjson_is_json_on_every_line
 run_test test_export_overlay_appends_instead_of_replacing
 run_test test_export_overlay_no_meta_omits_the_test_lines
 run_test test_export_overlay_rejects_an_unknown_format

@@ -337,6 +337,17 @@ does, so a run asked for `1000M` is scored against the 1048.576 Mb/s iperf2
 actually aimed at. `-b` caps each of a test's `--streams` separately, so a
 test with `-P 4 -b 1000m` was asked for 4000 Mb/s in all.
 
+The rate `iperf_achieved` is scored against is the one the run's tests asked
+for, not the `--bandwidth` in force when the export runs: `parse-csv` reads
+each test's `-b` from the command its log records (`# cmd: iperf -c ... -b 2g
+...`) into the CSV's `bandwidth` column, and `export-overlay` reads it from
+there. An export made later needs no `--bandwidth`; one given a different
+`--bandwidth` from the run's keeps the run's rate and says so on stderr, and a
+run that used no `-b` has no `iperf_achieved` whatever `--bandwidth` says (and
+stderr says that too, when one is set). A CSV written before the column existed
+has none; run `parse-csv` on that run again to add it, or the export falls back
+to its own `--bandwidth`, as it always did.
+
 #### `--bind` and `--server-bind`: testing a separate data-plane NIC
 
 Many fleets are reached over one interface — the management address in
@@ -533,6 +544,7 @@ Columns appear in this order:
 | pair_a, pair_b | the two hosts named in the log's header; `pair_a` ran the client |
 | filename, error | log file and any error text |
 | test_start | epoch seconds the run script stamped just before launching iperf; how `make-pivot` and the overlays tell concurrent flows from repeated probes |
+| bandwidth | the `-b` rate the test asked iperf2 for, as written (`2g`, `1000M`), from the `# cmd:` line of its log; empty without `--bandwidth`. `export-overlay` scores `iperf_achieved` against it |
 
 ### `cpu_summary.csv` (one row per host)
 
@@ -592,16 +604,17 @@ http://localhost:8000/?layout=floor.dc&results=iperf_overlay.tsv
 | `iperf_mbps_duplex` | host | everything that host carried at once, both directions |
 | `iperf_gbytes` | host | total data carried; bytes add over time, so this is exact in every mode |
 | `iperf_line_util` | direction | throughput as a % of the NIC's line rate (with `--overlay-line-rate`) |
-| `iperf_achieved` | direction | throughput as a % of what `-b` asked iperf2 to send: the rate read by iperf2's own suffix rule (`1000M` is 1048.576 Mb/s) times the test's streams |
-| `iperf_rel_median` | direction | that direction against the run's own median, in % |
+| `iperf_achieved` | direction | throughput as a % of what `-b` asked iperf2 to send: the run's own rate (the CSV's `bandwidth` column, not the export's `--bandwidth`; see **Rate units**) read by iperf2's own suffix rule (`1000M` is 1048.576 Mb/s) times the test's streams |
+| `iperf_rel_median` | direction | that direction against the run's own median, in %, credited to the sender |
+| `iperf_rel_median_in` | direction | the same score credited to the receiver, so a host that is slow to receive shows too |
 | `iperf_asymmetry` | pair | the gap between a pair's two directions, in % of the faster one |
-| `iperf_status` | direction | `OK`, `FAIL` (with the status, error text and log to open), or `NO-DATA` |
+| `iperf_status` | direction | `OK`, or `FAIL` (with the status, error text and log to open) |
 | `iperf_fail_kind` | direction | the failures only, coloured by why (`NO_SUMMARY`, `DIRECTION_MISSING`, …) |
 | `iperf_ok_pct` | host | how much of that host's mesh actually measured |
 | `iperf_peers` | host | how many distinct peers it exchanged data with |
 | `iperf_coverage` | host | those peers as a % of the ones it was *planned* to reach |
 | `iperf_tests` | host | how many directed tests it took part in |
-| `iperf_state` | host | the roll call: `TESTED`, or `NO-DATA` for a host that never answered |
+| `iperf_state` | host | the roll call: `TESTED`, or `NO-DATA` for a host that never answered (it sent no test and none sent to it measured) |
 | `iperf_cpu_peak`, `_mean`, `_softirq`, `_sys`, `_user`, `_idle_floor` | host | from `cpu_summary.csv` |
 | `iperf_bind_iface` | direction | which NIC the traffic rode, when `--bind` was used |
 
@@ -618,11 +631,24 @@ things the raw Mb/s cannot:
   and a `min` aggregation paints the whole floor red while hiding the host that
   is actually slow. The median distinguishes "I am slow" (all my directions
   are) from "I have a slow peer" (one is). Switch it to `min` in the viewer
-  when you do want the worst link anywhere.
+  when you do want the worst link anywhere. It is credited to the sender, as
+  `iperf_mbps_out` is, so it finds a host that is slow to *send*. A host that
+  is slow to *receive* still sends at full speed and reads about 100% here,
+  while its slow directions land on its peers, one each, where their medians
+  hide them. **`iperf_rel_median_in`** is the same score credited to the
+  receiver, as `iperf_mbps_in` is, with the same palette, range and `median`;
+  that is where such a host shows, and the two together say which side of a
+  host is slow.
 - **`iperf_asymmetry`** is the shape a duplex mismatch, a one-way policer or a
   congested return path makes — a pair whose two directions disagree. It is
   credited to both ends (either NIC can be the cause) and aggregates with
-  `max`.
+  `median`, for the reason `iperf_rel_median` does not use `min`: on a mesh
+  every host shares a pair with a lopsided host, so `max` would paint every
+  host with that one pair's gap, the host at fault no different from the
+  rest, while the median picks out the host whose pairs are lopsided. A single
+  bad pair between two otherwise healthy hosts does not move it; that shows in
+  `iperf_mbps_out`/`iperf_mbps_in`, and switching to `max` in the viewer shows
+  the most lopsided pair on each host.
 - **`iperf_ok_pct`** keeps a mostly-broken host from hiding behind its one good
   link. Sent and received directions are tallied separately and the **worse**
   side is the value, with `sent=`/`recv=` metadata naming which one failed: a
@@ -670,12 +696,19 @@ skipped, not zeroed.
 
 ### Two blind spots this closes
 
-**A host that never reported.** If a host in the server list produced no rows
-at all — SSH refused, iperf2 missing, box down — it has nothing to paint, and
-an element with no data on a floor plan reads as "not part of this test". That
-is the one reading that is certainly wrong. Those hosts are exported as
-`iperf_status=NO-DATA` with 0% coverage, so they sit on the same overlay as
-every other broken host instead of disappearing.
+**A host that never reported.** A host that never answered — SSH refused,
+iperf2 missing, no daemon, box down — has nothing of its own to paint, and an
+element with no data on a floor plan reads as "not part of this test". That is
+the one reading that is certainly wrong. In a mesh such a host still has rows,
+because every peer's failed test to it names it, but it sent no test and
+nothing sent to it measured; a host in the server list may also produce no
+rows at all. Either way it is exported as `iperf_state=NO-DATA`, with
+`iperf_ok_pct` at 0 and, with a server list, `iperf_coverage` at 0, so it sits
+on the same overlays as every other broken host instead of disappearing or
+reading `TESTED`, and stderr names it. A host that ran its own tests stays
+`TESTED`, even if every one of them failed. (`iperf_status` is per direction:
+the failed tests aimed at a silent host are credited to their senders, so it
+has no `iperf_status` sample of its own.)
 
 **A fabric that is uniformly slow.** `iperf_rel_median` compares each direction
 against the run's own median, which is exactly what you want when one link is
@@ -756,6 +789,13 @@ and a nightly export into one file accumulates history the viewer can aggregate
 `--overlay-format ndjson` writes one JSON object per line instead — the same
 overlays, for anything that would rather generate JSON than columns (the
 extension picks it automatically, so `--overlay-out nightly.ndjson` is enough).
+Every line of it is JSON, to a file or to stdout: a `!test` object per overlay,
+then a sample object per sample. The `#` header the text format opens with
+(the version, the run and its mode, the counts, the run's shape, when the tests
+ran, any window, `-b` target or line rate, and the hosts that produced no rows)
+is not written into it; it goes to stderr instead, ahead of the export's
+counts. A file appended to by an earlier version still opens with that
+version's `#` lines, which the viewer skips and a plain NDJSON reader does not.
 `--overlay-out -` writes to stdout, and `--overlay-no-meta` omits the `!test`
 lines that carry units, ranges, palettes and short names.
 
