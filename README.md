@@ -699,6 +699,13 @@ column (`test_start`, `filename`) got a stray `\r`; `make-pivot`,
 - "errored/missing" counts each path with rows but no number once (its one
   `-(N)` cell in the pivot), and each row that names no host (a log with no
   header, or one that could not be read).
+- "What next" turns the numbers into the next command. Directions with no
+  measurement send you to `status` and `check-iperf`. A slowest direction
+  below half the median (below half the fastest, when fewer than three
+  directions were measured) is named, with the advice to run that pair alone
+  in `sequential-pair`. A spread under 15% of the median suggests raising the
+  load, but only when at least two directions were measured and none failed:
+  a run with a failed direction is never called clean.
 
 <!-- docs:end -->
 ---

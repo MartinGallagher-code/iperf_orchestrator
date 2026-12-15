@@ -135,6 +135,33 @@ test_summary_hints_flag_cpu_bound_hosts() {
     assert_contains "$RUN_OUT" "CPU-bound" || return 1
 }
 
+# one_line TEXT: TEXT with its line breaks and runs of spaces folded, so
+# a wrapped hint can be matched whole.
+one_line() { printf '%s' "$1" | tr -s ' \n' '  '; }
+
+test_summary_hints_flag_the_slower_of_two_directions() {
+    # IO-052: with two directions the nearest-rank median is the slower
+    # one, so "below half the median" could never fire. One direction at
+    # a third of the other is flagged against the fastest.
+    _write_results_csv h1 h2 4885 h2 h1 13966
+    run_orch results-summary
+    assert_status 0 "$RUN_RC" || return 1
+    local out; out=$(one_line "$RUN_OUT")
+    assert_contains "$out" "What next:" || return 1
+    assert_contains "$out" "the slowest direction (h1 -> h2 at 4885 Mbps) runs below half the fastest (13966 Mbps)" || return 1
+}
+
+test_summary_hints_do_not_call_a_fabric_with_a_failure_clean() {
+    # IO-052: one direction measured, the other produced no number. The
+    # spread of one value is 0, but that is no clean fabric.
+    _write_results_csv h1 h2 1000 h2 h1 ""
+    run_orch results-summary
+    assert_status 0 "$RUN_RC" || return 1
+    local out; out=$(one_line "$RUN_OUT")
+    assert_contains "$out" "1 direction(s) produced no measurement" || return 1
+    assert_not_contains "$out" "the fabric is clean" || return 1
+}
+
 test_summary_stats_still_lead_the_output() {
     _write_results_csv h1 h2 500.0 h2 h1 400.0
     run_orch results-summary
@@ -151,6 +178,8 @@ run_test test_status_mentions_plan_file_state
 run_test test_summary_hints_flag_a_slow_outlier_pair
 run_test test_summary_hints_suggest_raising_a_clean_load
 run_test test_summary_hints_flag_cpu_bound_hosts
+run_test test_summary_hints_flag_the_slower_of_two_directions
+run_test test_summary_hints_do_not_call_a_fabric_with_a_failure_clean
 run_test test_summary_stats_still_lead_the_output
 
 report_tests

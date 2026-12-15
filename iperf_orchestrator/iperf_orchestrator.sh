@@ -4933,14 +4933,19 @@ if errors:
         f"`{prog} status` probes daemons, iperf2 and live "
         f"progress on every host; `{prog} check-iperf` verifies the installs.")
 
-if p50 > 0 and mbps[0] < 0.5 * p50:
+# "Slow" is against the median; with fewer than three directions the
+# nearest-rank median is the slowest itself, so against the fastest.
+ref, ref_name = (p50, "the median") if n >= 3 else (mbps[-1], "the fastest")
+if ref > 0 and mbps[0] < 0.5 * ref:
     w_v, w_s, w_t = slowest[0]
     hints.append(
         f"the slowest direction ({w_s} -> {w_t} at {w_v:.0f} Mbps) runs below "
-        f"half the median ({p50:.0f} Mbps) -- typically a bad link, duplex "
+        f"half {ref_name} ({ref:.0f} Mbps) -- typically a bad link, duplex "
         f"mismatch, or negotiated speed. Isolate it: put just those two hosts "
         f"in the list and `{prog} run sequential-pair`.")
-elif p50 > 0 and (pct(95) - mbps[0]) < 0.15 * p50:
+# Uniform needs two directions to compare, and is no clean bill of health
+# while any direction produced no measurement.
+elif n >= 2 and not errors and p50 > 0 and (pct(95) - mbps[0]) < 0.15 * p50:
     hints.append(
         f"throughput is uniform across the mesh (spread under 15% of the "
         f"median) -- the fabric is clean at this load. Raise the load: "
