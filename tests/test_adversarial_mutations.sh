@@ -232,6 +232,9 @@ MUTATIONS=$(cat <<'TABLE'
 ### test_dir_holding_a_file_the_tool_did_not_write_is_refused
 ---     s+="if [ -n \"\$_ioforeign\" ]; then
 +++     s+="if false; then
+### test_cleanup_failure_still_prints_the_report_then_exits_1
+---     analysed=1
++++     :
 ### test_clean_without_yes_is_refused_off_a_terminal
 ---             die "clean will $what. Pass --yes to confirm (on a terminal it asks instead)."
 +++             :
@@ -350,6 +353,9 @@ while IFS= read -r t; do
         test_second_sigterm_does_not_cut_the_stop_short)
             # Likewise without procps or setsid.
             { command -v pgrep && command -v pkill && command -v setsid; } >/dev/null || skip=1 ;;
+        test_cleanup_failure_still_prints_the_report_then_exits_1)
+            # Likewise without numpy and matplotlib (the Python 3.6 job).
+            python3 -c 'import numpy, matplotlib' 2>/dev/null || skip=1 ;;
         test_backtick_in_a_gbk_locale_stays_literal)
             # Likewise without a GBK locale to build.
             { command -v localedef && [ -e /usr/share/i18n/charmaps/GBK.gz ] \

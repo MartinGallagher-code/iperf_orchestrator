@@ -1565,6 +1565,32 @@ _fleet_failed() {
     return 1
 }
 
+# The steps that failed on the way through a command that runs several
+# (all and run since IO-045): each as "step" or "step (host, host)". Such
+# a command goes on past a failed step where it can, prints what it has,
+# and then names them all in its last line and exits 1.
+_STEP_FAILURES=()
+_ROUND_FAILED=()    # hosts whose part of the test round failed (run-tests)
+
+# _step_failed STEP [HOST...]: record STEP as failed, on those hosts.
+_step_failed() {
+    local step="$1" h list=""; shift
+    for h in "$@"; do list+="${list:+, }$(_cmt "$h")"; done
+    _STEP_FAILURES+=("$step${list:+ ($list)}")
+}
+
+# _steps_failed_since N WHO: when steps were recorded from the Nth on,
+# warn one line naming each, as WHO's last word, and return 1.
+_steps_failed_since() {
+    local i list=""
+    for ((i = $1; i < ${#_STEP_FAILURES[@]}; i++)); do
+        list+="${list:+; }${_STEP_FAILURES[$i]}"
+    done
+    [ -n "$list" ] || return 0
+    warn "$2: $(( ${#_STEP_FAILURES[@]} - $1 )) step(s) failed: $list"
+    return 1
+}
+
 #------------------------------------------------------------------------------
 # Peer data-plane IP resolution
 #
@@ -2085,6 +2111,8 @@ CONVENIENCE:
                                Says up front which REMOTE_DIR it will delete,
                                and refuses one cleanup would refuse.
                                --keep-going continues past per-host failures.
+                               Exits 1 if any step failed on any host; its
+                               last line then names each step and its hosts.
     doctor                     Check local prerequisites (ssh tools, Python,
                                numpy, matplotlib) and print install hints.
     status                     Probe hosts (iperf installed? server running?) and
@@ -3255,6 +3283,7 @@ cmd_run_tests() {
         if ! cmd_distribute_scripts; then
             if [ "$kg" = "1" ]; then
                 warn "run-tests: continuing without the host(s) that failed distribute-scripts (--keep-going)"
+                _step_failed distribute-scripts ${PARALLEL_FAILED[@]+"${PARALLEL_FAILED[@]}"}
             else
                 die "run-tests: distribute-scripts failed on ${#PARALLEL_FAILED[@]} host(s); fix them and re-run, or pass --keep-going to test the rest"
             fi
@@ -3282,6 +3311,7 @@ cmd_run_tests() {
             [ -n "$h" ] && : > "$LOGS_DIR/run_$(_sanitize_host "$h").log"
         done < <(read_servers)
     fi
+    _ROUND_FAILED=()
 
     case "$mode" in
         parallel)         _run_one_round "$(( $(date +%s) + START_DELAY ))" "" ;;
@@ -3311,6 +3341,18 @@ cmd_run_tests() {
     esac
 
     printf '%s\n' "$mode" > "$RESULTS_DIR/.run_mode"
+    # A host whose part of the round ended in an error (its log under
+    # logs/ says which) is a failed step for all and run (IO-045); the
+    # round itself goes on, and run-tests' own exit status is as it was.
+    if [ "${#_ROUND_FAILED[@]}" -gt 0 ]; then
+        local -A _rf_seen=()
+        local _rf _rf_hosts=()
+        for _rf in "${_ROUND_FAILED[@]}"; do
+            [ -n "${_rf_seen[$_rf]:-}" ] && continue
+            _rf_seen[$_rf]=1; _rf_hosts+=("$_rf")
+        done
+        _step_failed run-tests "${_rf_hosts[@]}"
+    fi
     [ "$own_trap" = 1 ] && trap - INT TERM
     return 0
 }
@@ -3531,7 +3573,11 @@ _run_rolling() {
     done
     log "Rolling loops started on ${#pids[@]} host(s): new probes for ${IPERF_TOTAL_TIME}s, then the ones still running finish..."
     local pid
-    for pid in "${pids[@]}"; do wait "$pid" || true; done
+    local i=0
+    for pid in "${pids[@]}"; do
+        wait "$pid" || _ROUND_FAILED+=("${hosts[$i]}")
+        i=$((i + 1))
+    done
     # A dry run's commands went to the session logs with the trace: show them.
     if [ "${IPERF_DRY_RUN:-0}" = "1" ]; then
         for src in "${hosts[@]}"; do cat "$LOGS_DIR/rolling_$(_sanitize_host "$src").log" >&3; done
@@ -3624,7 +3670,11 @@ _run_one_round() {
         pids+=("$!")
     done
     local p
-    for p in "${pids[@]}"; do wait "$p" || true; done
+    local i=0
+    for p in "${pids[@]}"; do
+        wait "$p" || _ROUND_FAILED+=("${sources[$i]}")
+        i=$((i + 1))
+    done
 }
 
 #------------------------------------------------------------------------------
@@ -6578,6 +6628,7 @@ cmd_all() {
     # touch any host or even check the server list).
     if ! cmd_doctor; then
         if [ "$keep_going" = "1" ]; then
+            _step_failed doctor
             warn "doctor reported issues; continuing because --keep-going was passed"
         else
             die "doctor reported issues; install missing tools or pass --keep-going"
@@ -6596,11 +6647,19 @@ cmd_all() {
     log "Results dir: $RESULTS_DIR"
     log "At the end: delete REMOTE_DIR $(_cmt "$REMOTE_DIR") on every host$(_plan_origin) -- only the files this tool writes there, then the directory; anything else in it stops the delete."
 
+    # Each failed step is recorded, for the run's last line and its exit
+    # status (IO-045). Up to the analysis one stops the run, unless
+    # --keep-going; from the analysis on (process, stop-servers, cleanup)
+    # the run goes on to its report either way, and exits 1 after it.
+    local analysed=0
     _all_gate() {
         local step="$1"
         if [ "${#PARALLEL_FAILED[@]}" -gt 0 ]; then
+            _step_failed "$step" "${PARALLEL_FAILED[@]}"
             if [ "$keep_going" = "1" ]; then
                 warn "$step had ${#PARALLEL_FAILED[@]} failure(s); continuing (--keep-going)"
+            elif [ "$analysed" = "1" ]; then
+                warn "$step had ${#PARALLEL_FAILED[@]} failure(s); continuing to the report (the run exits 1 at its end)"
             else
                 die "$step had ${#PARALLEL_FAILED[@]} failure(s); aborting (use --keep-going to continue, or re-run the failing step)"
             fi
@@ -6614,11 +6673,12 @@ cmd_all() {
     trap '_orchestrator_exit_cleanup' EXIT
     cmd_start_servers;       _all_gate start-servers
     cmd_run_tests "$mode"   # also runs create-scripts + distribute-scripts internally
+    analysed=1
     if [ "${IPERF_DRY_RUN:-0}" = "1" ]; then
         # No test ran, so there is nothing to collect or analyse (IO-036).
         log "--dry-run: no test ran, so the analysis (collect-results, parse-csv, parse-cpu, make-pivot, make-heatmap) is skipped"
     else
-        cmd_process          # collect + parse-csv + parse-cpu + make-pivot + make-heatmap
+        cmd_process || _step_failed process   # collect + parse-csv + parse-cpu + make-pivot + make-heatmap
     fi
     cmd_stop_servers;        _all_gate stop-servers
     trap - EXIT
@@ -6659,6 +6719,8 @@ cmd_all() {
     fi
 
     trap - INT TERM
+    # run names the failed steps after its own summary; all does it here.
+    [ "${_IPERF_ORCH_VERB:-all}" = "run" ] || _steps_failed_since 0 all
 }
 
 #==============================================================================
@@ -7044,8 +7106,12 @@ cmd_run() {
     fi
     _check_mode run "$mode"
     _IPERF_ORCH_VERB=run cmd_all "$mode" ${pass[@]+"${pass[@]}"}
-    # A dry run has no results to summarise (IO-036).
-    [ "${IPERF_DRY_RUN:-0}" = "1" ] || cmd_results_summary
+    # A dry run has no results to summarise (IO-036), and ends with status
+    # 0 once it has shown its commands, as all's does.
+    [ "${IPERF_DRY_RUN:-0}" = "1" ] && return 0
+    cmd_results_summary || _step_failed results-summary
+    # Exit 1, naming each step that failed and its hosts (IO-045).
+    _steps_failed_since 0 run
 }
 
 #------------------------------------------------------------------------------

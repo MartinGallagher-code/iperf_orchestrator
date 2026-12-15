@@ -917,6 +917,31 @@ test_dir_holding_a_file_the_tool_did_not_write_is_refused() {
     [ -f "$rd/notes.txt" ] && [ -f "$rd/run_iperf_h1_old.sh" ] || { echo "files were removed from the refused dir" >&2; return 1; }
 }
 
+# A run whose cleanup fails on a host still prints its whole report, and
+# then exits 1 naming the step and the host (IO-045); 2.13.2 stopped at the
+# cleanup, before the report. Without --keep-going, so doctor must pass:
+# skipped where numpy and matplotlib are missing (the Python 3.6 job).
+# Each host has a work directory of its own (a relative one); h1's holds a
+# note of someone else's. --duration 10 is what the sandbox's iperf reports.
+test_cleanup_failure_still_prints_the_report_then_exits_1() {
+    if ! python3 -c 'import numpy, matplotlib' 2>/dev/null; then
+        echo "    SKIP test_cleanup_failure_still_prints_the_report_then_exits_1: no numpy/matplotlib"
+        return 0
+    fi
+    sandbox_two_hosts h1 h2
+    local rd; rd="$(sandbox_host_root h1)/work"
+    mkdir -p "$rd" && chmod 0700 "$rd"
+    echo notes > "$rd/notes.txt"
+    orch --remote-dir work --start-delay 0 --duration 10 run
+    assert_status 1 "$RUN_RC" "run with a foreign file on h1" || return 1
+    assert_contains "$RUN_OUT" "cleanup had 1 failure(s)" || return 1
+    assert_contains "$RUN_OUT" "Pivot table" "the pivot should be printed" || return 1
+    assert_contains "$RUN_OUT" "Throughput summary across" "the summary should be printed" || return 1
+    local last; last=$(printf '%s\n' "$RUN_OUT" | tail -n 1)
+    assert_contains "$last" "run: 1 step(s) failed: cleanup (h1)" "the last line" || return 1
+    [ -f "$rd/notes.txt" ] || { echo "the note was removed" >&2; return 1; }
+}
+
 # Without --yes, off a terminal, clean does nothing at all: not even stop.
 test_clean_without_yes_is_refused_off_a_terminal() {
     sandbox_two_hosts h1 h2
@@ -1257,6 +1282,7 @@ ADV_TESTS=(
     test_unsafe_remote_dir_values_are_refused_before_any_host
     test_home_directory_on_the_host_is_refused
     test_dir_holding_a_file_the_tool_did_not_write_is_refused
+    test_cleanup_failure_still_prints_the_report_then_exits_1
     test_clean_without_yes_is_refused_off_a_terminal
     test_clean_removes_the_tools_own_files_and_the_dir
     test_cleanup_does_not_wait_on_the_account_server
