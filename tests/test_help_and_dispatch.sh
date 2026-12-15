@@ -103,6 +103,72 @@ test_unknown_subcommand_is_rejected() {
     assert_contains "$RUN_OUT" "Unknown command" "should mention unknown command" || return 1
 }
 
+# ---- Help and version after a command (IO-031) ------------------------------
+#
+# 2.13.2 turned `stop --help` into `stop help`; stop takes no arguments,
+# so it dropped the word and stopped every daemon. Asking for help must
+# never act on a host.
+
+_fleet_for_help() {
+    install_fake_ssh
+    write_server_list h1 h2 >/dev/null
+}
+
+test_help_flag_after_stop_prints_help_and_contacts_no_host() {
+    _fleet_for_help
+    PATH="$FAKE_BIN:$PATH" run_orch stop --help
+    assert_status 0 "$RUN_RC" "stop --help should exit 0" || return 1
+    assert_contains "$RUN_OUT" "USAGE:" "stop --help should print the help" || return 1
+    assert_eq "" "$(cat "$FAKE_SSH_LOG")" "stop --help must contact no host" || return 1
+}
+
+test_help_flags_after_daemon_commands_contact_no_host() {
+    _fleet_for_help
+    local c
+    for c in stop-servers start-servers start; do
+        PATH="$FAKE_BIN:$PATH" run_orch "$c" -h
+        assert_status 0 "$RUN_RC" "$c -h should exit 0" || return 1
+        assert_contains "$RUN_OUT" "USAGE:" "$c -h should print the help" || return 1
+    done
+    assert_eq "" "$(cat "$FAKE_SSH_LOG")" "help after a command must contact no host" || return 1
+}
+
+test_help_flag_after_run_prints_help() {
+    _fleet_for_help
+    PATH="$FAKE_BIN:$PATH" run_orch run --help
+    assert_status 0 "$RUN_RC" "run --help should exit 0, not refuse 'help'" || return 1
+    assert_contains "$RUN_OUT" "USAGE:" || return 1
+    assert_not_contains "$RUN_OUT" "unknown argument" || return 1
+    assert_eq "" "$(cat "$FAKE_SSH_LOG")" "run --help must contact no host" || return 1
+}
+
+test_help_advanced_flag_after_a_command() {
+    _fleet_for_help
+    PATH="$FAKE_BIN:$PATH" run_orch check-servers --help-advanced
+    assert_status 0 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "GLOBAL FLAGS" "should print the long help" || return 1
+    assert_eq "" "$(cat "$FAKE_SSH_LOG")" || return 1
+}
+
+test_version_flag_after_start_servers_prints_version() {
+    _fleet_for_help
+    PATH="$FAKE_BIN:$PATH" run_orch start-servers --version
+    assert_status 0 "$RUN_RC" "start-servers --version should exit 0" || return 1
+    if ! echo "$RUN_OUT" | grep -qE '^iperf-orchestrator [0-9]+\.[0-9]+\.[0-9]+$'; then
+        echo "start-servers --version should print the version line, got: $RUN_OUT" >&2
+        return 1
+    fi
+    assert_eq "" "$(cat "$FAKE_SSH_LOG")" "start-servers --version must contact no host" || return 1
+}
+
+test_help_flag_after_double_dash_is_the_commands_argument() {
+    _fleet_for_help
+    PATH="$FAKE_BIN:$PATH" run_orch cleanup -- --help
+    assert_status 1 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "cleanup: unknown argument: --help" || return 1
+    assert_eq "" "$(cat "$FAKE_SSH_LOG")" || return 1
+}
+
 run_test test_help_with_no_args_prints_first_run_banner
 run_test test_help_explicit_subcommand
 run_test test_help_dash_h_flag
@@ -113,5 +179,11 @@ run_test test_version_matches_pyproject
 run_test test_package_version_matches_pyproject
 run_test test_version_shows_copyright_and_license
 run_test test_unknown_subcommand_is_rejected
+run_test test_help_flag_after_stop_prints_help_and_contacts_no_host
+run_test test_help_flags_after_daemon_commands_contact_no_host
+run_test test_help_flag_after_run_prints_help
+run_test test_help_advanced_flag_after_a_command
+run_test test_version_flag_after_start_servers_prints_version
+run_test test_help_flag_after_double_dash_is_the_commands_argument
 
 report_tests

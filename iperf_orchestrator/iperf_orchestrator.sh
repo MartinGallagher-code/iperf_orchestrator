@@ -456,6 +456,18 @@ _flag_need() { [ -n "${2:-}" ] || _flag_die "flag $1 requires a value"; }
 
 _PARSED=()
 _saw_subcommand=0
+# -h/--help, --help-advanced and --version: before the command each is the
+# command, as always. After it, the request is kept here and the dispatcher
+# runs it instead of the command (IO-031), so `stop --help` prints the help
+# and stops nothing. The first one given wins.
+_HELP_REQ=""
+_help_asked() {
+    if [ "$_saw_subcommand" = "1" ]; then
+        [ -n "$_HELP_REQ" ] || _HELP_REQ="$1"
+    else
+        _PARSED+=("$1")
+    fi
+}
 while [ $# -gt 0 ]; do
     case "$1" in
         --port)          _flag_need "$1" "${2:-}"; IPERF_PORT="$2"; shift 2 ;;
@@ -535,9 +547,9 @@ while [ $# -gt 0 ]; do
         --verbose|-v)      IPERF_VERBOSITY=2; shift ;;
         --quiet|-q)        IPERF_VERBOSITY=0; shift ;;
         --)              shift; _PARSED+=("$@"); break ;;
-        -h|--help)       _PARSED+=("help"); shift ;;
-        --help-advanced) _PARSED+=("help-advanced"); shift ;;
-        --version)       _PARSED+=("version"); shift ;;
+        -h|--help)       _help_asked help; shift ;;
+        --help-advanced) _help_asked help-advanced; shift ;;
+        --version)       _help_asked version; shift ;;
         # Unknown flags before any subcommand are treated as typos and
         # rejected at the top level. Once a subcommand has been seen,
         # unknown flags get forwarded so subcommand-specific flags
@@ -6671,6 +6683,15 @@ EOF
 #==============================================================================
 cmd="${1:-}"
 shift || true
+
+# -h/--help, --help-advanced or --version after the command (IO-031): run
+# that instead of the command, so asking for help never acts on a host.
+if [ -n "$_HELP_REQ" ]; then
+    case "$cmd" in
+        help|help-advanced|version) ;;
+        *) cmd="$_HELP_REQ"; set -- ;;
+    esac
+fi
 
 # A plan named explicitly (--plan / $IPERF_PLAN) that doesn't exist is an
 # error for every command except `gen`, which is how the file gets created.

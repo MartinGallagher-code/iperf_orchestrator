@@ -209,6 +209,13 @@ CONVENIENCE:
   version                    Print the version and licence (also --version)
 ```
 
+`-h`, `--help`, `--help-advanced` and `--version` work anywhere on the line
+before a `--`, after a command too: `stop --help` prints the help and stops
+nothing, and `start-servers --version` prints the version and contacts no host.
+(2.13.2 and earlier handed the word to the command instead: `stop --help`
+stopped every daemon, and `run --help` was refused as an unknown argument.)
+After a `--` they are the command's own arguments.
+
 The orchestrator is **stateless**: nothing persists between invocations except the contents of the results directory. `status` derives state by probing hosts directly. Server lists are passed via `--servers`/`IPERF_SERVERS`/`./servers.txt` — or carried by the plan file. Each pipeline run creates a fresh `<results>/<run-id>/` directory; `<results>/latest` is updated to point at the most recent one.
 
 ### The plan file
