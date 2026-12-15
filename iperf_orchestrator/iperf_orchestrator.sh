@@ -3277,6 +3277,19 @@ _run_rolling() {
         local hostlog="$LOGS_DIR/rolling_${src_safe}.log"
         # Its -v trace (fd 3) goes to this host's session log, as it always
         # has: the hosts' long snippets, traced at once, would interleave.
+        # The CPU sampler's bound: the window, plus one probe for those
+        # still running at its end (the test timeout, or duration + 30 with
+        # none) and a margin for the launch jitter. The loop stops it once
+        # its last probe has drained (IO-073). A host with no enabled peers
+        # samples the window only.
+        local sample_secs="$IPERF_TOTAL_TIME"
+        if [ -n "$peers" ]; then
+            if [ "$test_timeout" -gt 0 ]; then
+                sample_secs=$((IPERF_TOTAL_TIME + test_timeout + 3))
+            else
+                sample_secs=$((IPERF_TOTAL_TIME + IPERF_DURATION + 33))
+            fi
+        fi
         ssh_run "$src" "
             set -u
             $(_remote_dir_guard "$src" create)
@@ -3290,23 +3303,38 @@ _run_rolling() {
                 ''|*[!0-9]*) ;;
                 *) echo \"\$_sid\" > \"\$_sidf\" && trap 'rm -f \"\$_sidf\"' EXIT ;;
             esac
-            # Background CPU sampler running for the whole rolling window
-            # (mpstat if present, /proc/stat fallback otherwise). Same
-            # filename + header format as the parallel/sequential modes,
-            # so parse-cpu and make-heatmap consume it unchanged.
-            {
-                echo \"# host=$q_src\"
-                if command -v mpstat >/dev/null 2>&1; then
-                    LC_ALL=C S_TIME_FORMAT=ISO mpstat -P ALL 1 $IPERF_TOTAL_TIME 2>&1
-                else
-                    echo \"# fallback=proc_stat host=$q_src samples=$IPERF_TOTAL_TIME\"
-                    for _ in \$(seq 1 $IPERF_TOTAL_TIME); do
-                        date '+%F %T'
-                        head -n1 /proc/stat
-                        sleep 1
-                    done
-                fi
-            } > \"cpu_${q_safe}_$q_rid.log\" 2>&1 &
+            # Background CPU sampler (mpstat if present, /proc/stat
+            # fallback otherwise). Same filename + header format as the
+            # parallel/sequential modes, so parse-cpu and make-heatmap
+            # consume it unchanged. It samples until the last probe has
+            # drained, which can be up to one probe past the window, and is
+            # stopped then (IO-073). Started from a subshell, so the loop's
+            # waits see only its probes, and through exec, so cpu_pid is
+            # mpstat's own.
+            cpu_pid=\$( (
+                {
+                    echo \"# host=$q_src\"
+                    if command -v mpstat >/dev/null 2>&1; then
+                        LC_ALL=C S_TIME_FORMAT=ISO exec mpstat -P ALL 1 $sample_secs 2>&1
+                    else
+                        echo \"# fallback=proc_stat host=$q_src samples=$sample_secs\"
+                        for _ in \$(seq 1 $sample_secs); do
+                            date '+%F %T'
+                            head -n1 /proc/stat
+                            sleep 1
+                        done
+                    fi
+                } > \"cpu_${q_safe}_$q_rid.log\" 2>&1 < /dev/null &
+                echo \$!
+            ) )
+            # Stop it: only while that pid is still in this loop's session,
+            # never a process that has taken its number since.
+            _iostopcpu() {
+                _iops=\$(ps -o sid= -p \"\$cpu_pid\" 2>/dev/null | tr -d ' ')
+                [ -n \"\$_iops\" ] || _iops=\$(sed 's/.*) //' /proc/\$cpu_pid/stat 2>/dev/null | cut -d' ' -f4)
+                [ -n \"\$_sid\" ] && [ \"\$_iops\" = \"\$_sid\" ] && kill \"\$cpu_pid\" 2>/dev/null
+                return 0
+            }
             # Resolve --bind once for this host. The value is a substring
             # matched against 'ip -o -4 addr show'; the first matching
             # line's IPv4 is what we bind to.
@@ -3351,7 +3379,8 @@ _run_rolling() {
             # would divide by zero at target-pick time.
             if [ \${#PEERS[@]} -eq 0 ]; then
                 echo \"[rolling] $q_src: no enabled outbound pairs; sampling CPU only\"
-                wait
+                sleep $IPERF_TOTAL_TIME
+                _iostopcpu
                 echo \"\$(date '+%F %T') DONE\" >> \"\$_stf\"
                 exit 0
             fi
@@ -3370,6 +3399,9 @@ _run_rolling() {
                     wait -n 2>/dev/null || wait
                     active=\$((active - 1))
                 done
+                # A slot can free after the window has closed: then start
+                # no more probes (IO-073).
+                [ \$(date +%s) -lt \$END_TIME ] || break
                 min=999999
                 cands=()
                 for t in \"\${PEERS[@]}\"; do
@@ -3417,13 +3449,15 @@ _run_rolling() {
                 ) &
                 active=\$((active + 1))
             done
-            # Drain any in-flight flows before returning.
+            # Drain any in-flight flows, then stop the sampler, which ran on
+            # for them (IO-073).
             wait
+            _iostopcpu
             echo \"\$(date '+%F %T') DONE\" >> \"\$_stf\"
         " > "$hostlog" 2>&1 3>&1 &
         pids+=("$!")
     done
-    log "Launched ${#pids[@]} probes; running for ${IPERF_TOTAL_TIME}s..."
+    log "Rolling loops started on ${#pids[@]} host(s): new probes for ${IPERF_TOTAL_TIME}s, then the ones still running finish..."
     local pid
     for pid in "${pids[@]}"; do wait "$pid" || true; done
     # A dry run's commands went to the session logs with the trace: show them.

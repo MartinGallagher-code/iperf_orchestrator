@@ -548,7 +548,15 @@ A dry run contacts no host and changes nothing under `RESULTS_BASE`. Its `DRY-RU
 | `sequential-host` | one host at a time runs all of its clients in parallel | ~N × (DURATION + 4 s) (~23 min) | clean numbers per host without inter-host interference |
 | `sequential-host --single-server HOST` | every *other* host targets just HOST, simultaneously (all→one) | START_DELAY + DURATION + 4 s (~44s) | incast: what one server's inbound looks like with the whole fleet converging on it |
 | `sequential-pair` | exactly one connection on the wire at any moment | ~N(N-1) × (DURATION + 4 s) (~38 h 30 min) | cleanest possible per-pair numbers; usually overkill |
-| `rolling` | each host independently picks its least-tested peer, runs one short iperf, repeats for `--total-time`; up to `--host-flows` concurrent flows per host | bounded by `--total-time` | only practical mode at very large N: per-host load is `--host-flows`, independent of fleet size |
+| `rolling` | each host independently picks its least-tested peer, runs one short iperf, repeats for `--total-time`; up to `--host-flows` concurrent flows per host | `--total-time`, plus at most one probe | only practical mode at very large N: per-host load is `--host-flows`, independent of fleet size |
+
+In `rolling` mode no probe starts once `--total-time` is up, even when a
+slot frees after it: the probes still running then are let finish, so a run
+lasts at most `--total-time` plus one probe (`--duration` and the launch
+jitter; its test time limit at worst), and each host's CPU sampler runs
+until they have. Earlier versions looked at the clock only before waiting
+for a free slot, so each host could start one more probe after the end,
+and stopped sampling at `--total-time`, before the last probes were done.
 
 Each round lasts at least DURATION + 4 seconds, because every run script
 samples the CPU for that long and waits for the sampler before it ends;
@@ -615,7 +623,7 @@ Which hosts are sampled, and when:
 | `sequential-host` | in each round, its sender and every host it sends to |
 | `sequential-host --single-server HOST` | every sender and `HOST`, through the one round |
 | `sequential-pair` | in each round, its sender and its target |
-| `rolling` | every host, through `--total-time` |
+| `rolling` | every host, through `--total-time` and until its last probe has finished (a host with no enabled peers: `--total-time`) |
 
 A host that only receives in a round runs its run script as `<script> <start> '' receive`: it samples its CPU for the same `DURATION + 4` seconds as the sender and starts no client. That costs one more ssh session per receiver in each round (N-1 per round in `sequential-host`), and no round takes longer. Earlier versions sampled only the round's sender, so a receive-side fault (every receive interrupt landing on one core) never showed in the sequential modes, and a `--single-server` target had no CPU log at all.
 

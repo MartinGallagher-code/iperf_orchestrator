@@ -412,7 +412,61 @@ test_single_server_target_has_a_cpu_log() {
     assert_contains "$(cat "$rd/logs/run_h1.log")" "h2 h3 -> h1 (receiving: CPU samples only)" || return 1
 }
 
+# A rolling host starts no probe once --total-time is up, even when a
+# slot frees after it (IO-073): with probes that take 3 s and a 2 s
+# window, each host's first probe is still running when the window
+# closes, so it is the only one.
+test_rolling_starts_no_probe_after_the_window() {
+    sandbox_hosts h1 h2
+    export SANDBOX_IPERF_SECONDS=3
+    run_with_fake_path --duration 3 --total-time 2 run-tests rolling
+    unset SANDBOX_IPERF_SECONDS
+    assert_status 0 "$RUN_RC" "rolling: $RUN_OUT" || return 1
+    local h n
+    for h in h1 h2; do
+        n=$(cd "$REMOTE_DIR" && ls iperf_test_"$h"_to_*_"$IPERF_RUN_ID".log 2>/dev/null | wc -l)
+        assert_eq 1 "$n" "$h's probe logs" || return 1
+    done
+}
+
+# ...and its CPU sampler runs until the probes still in flight at the end
+# have finished (IO-073), not for --total-time only. This mpstat stand-in
+# prints one sample a second, stamped with the epoch second, for as many
+# seconds as it is asked (or until it is stopped).
+test_rolling_samples_the_cpu_until_the_last_probe_ends() {
+    sandbox_hosts h1 h2
+    cat > "$SANDBOX_BIN/mpstat" <<'SHIM'
+#!/usr/bin/env bash
+printf 'Linux 6.0 (sandbox) \t01/01/2026 \t_x86_64_\t(2 CPU)\n\n'
+for ((i = 0; i < ${4:-1}; i++)); do
+    sleep 1
+    echo "$(date +%s)     CPU    %usr   %nice    %sys %iowait    %irq   %soft  %steal  %guest  %gnice   %idle"
+    echo "$(date +%s)     all    1.00    0.00    1.00    0.00    0.00    1.00    0.00    0.00    0.00   97.00"
+done
+SHIM
+    chmod +x "$SANDBOX_BIN/mpstat"
+    export SANDBOX_IPERF_SECONDS=4
+    run_with_fake_path --duration 4 --total-time 2 run-tests rolling
+    unset SANDBOX_IPERF_SECONDS
+    assert_status 0 "$RUN_RC" "rolling: $RUN_OUT" || return 1
+    local h start last
+    for h in h1 h2; do
+        start=$(sed -n 's/.* test_start=\([0-9]*\).*/\1/p' "$REMOTE_DIR/iperf_test_${h}_to_"*"_1_$IPERF_RUN_ID.log")
+        last=$(awk '$2 == "all" {t = $1} END {print t}' "$REMOTE_DIR/cpu_${h}_$IPERF_RUN_ID.log")
+        [ -n "$start" ] && [ -n "$last" ] || { echo "$h: no probe start ($start) or sample ($last)" >&2; return 1; }
+        [ "$last" -ge $((start + 3)) ] || {
+            echo "$h: the last CPU sample ($last) came before its 4 s probe from $start ended" >&2; return 1
+        }
+    done
+    # Stopped once the probes were done, not left to run out its bound.
+    if command -v pgrep >/dev/null; then
+        assert_eq "" "$(pgrep -f "$SANDBOX_BIN/mpstat")" "a sampler still running" || return 1
+    fi
+}
+
 run_test test_sequential_pair_keeps_every_rounds_cpu_samples_and_run_log
+run_test test_rolling_starts_no_probe_after_the_window
+run_test test_rolling_samples_the_cpu_until_the_last_probe_ends
 run_test test_sequential_pair_samples_the_receiving_host
 run_test test_single_server_target_has_a_cpu_log
 
