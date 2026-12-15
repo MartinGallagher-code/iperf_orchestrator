@@ -154,6 +154,67 @@ test_every_step_exits_zero_when_every_host_succeeds() {
     done
 }
 
+# ---- process and summarize (IO-077) ----------------------------------------
+#
+# Every step of process runs whatever an earlier one did, and process exits
+# 1 if any failed, naming each in its last line; summarize the same, with
+# results-summary. On 2.13.2 their status was that of their last step, so
+# a heatmap that was never drawn, or a host never collected, exited 0.
+
+# A finished round on two sandboxed hosts, so that there are logs to
+# collect. --duration 10 is the interval the sandbox's iperf reports.
+round_done() {
+    install_sandbox_ssh
+    write_server_list h1 h2 >/dev/null
+    orch --start-delay 0 --duration 10 run-tests parallel
+    assert_status 0 "$RUN_RC" "the round: $RUN_OUT" || return 1
+}
+
+# python3 without its site directories: the standard library, which every
+# other analysis step needs, and no numpy or matplotlib for make-heatmap.
+python_without_numpy() {
+    printf '#!/bin/sh\nexec %s -S "$@"\n' "$(command -v python3)" > "$FAKE_BIN/python3-no-numpy"
+    chmod +x "$FAKE_BIN/python3-no-numpy"
+    printf '%s' "$FAKE_BIN/python3-no-numpy"
+}
+
+test_process_and_summarize_exit_1_when_make_heatmap_fails() {
+    round_done || return 1
+    local py cmd; py=$(python_without_numpy)
+    for cmd in process summarize; do
+        orch --python "$py" "$cmd"
+        assert_status 1 "$RUN_RC" "$cmd with no numpy: $RUN_OUT" || return 1
+        assert_contains "$(printf '%s\n' "$RUN_OUT" | tail -n 1)" "WARN: $cmd: 1 step(s) failed: make-heatmap" "$cmd's last line" || return 1
+    done
+    # summarize still prints the pivot and the summary it could make.
+    assert_contains "$RUN_OUT" "Rows = source (sender)" "summarize's pivot" || return 1
+    assert_contains "$RUN_OUT" "Throughput summary across" "summarize's summary" || return 1
+}
+
+test_process_exits_1_when_collect_fails_on_a_host() {
+    round_done || return 1
+    echo h2 > "$FAKE_BIN/unreachable"
+    orch process
+    assert_status 1 "$RUN_RC" "process with h2 unreachable: $RUN_OUT" || return 1
+    assert_contains "$(printf '%s\n' "$RUN_OUT" | tail -n 1)" "collect-results (h2)" "process's last line" || return 1
+}
+
+# ...and a process whose every step succeeds still exits 0. make-heatmap
+# needs numpy and matplotlib (the Python 3.6 job has neither).
+test_process_exits_0_when_every_step_succeeds() {
+    if ! python3 -c 'import numpy, matplotlib' 2>/dev/null; then
+        echo "    SKIP test_process_exits_0_when_every_step_succeeds: no numpy/matplotlib"
+        return 0
+    fi
+    round_done || return 1
+    local cmd
+    for cmd in process summarize; do
+        orch "$cmd"
+        assert_status 0 "$RUN_RC" "$cmd: $RUN_OUT" || return 1
+        assert_not_contains "$RUN_OUT" "step(s) failed" "$cmd" || return 1
+    done
+}
+
 EXIT_TESTS=(
     test_start_servers_exits_nonzero_when_a_host_fails
     test_stop_servers_exits_nonzero_when_a_host_fails
@@ -167,6 +228,9 @@ EXIT_TESTS=(
     test_run_tests_stops_when_distribution_fails
     test_run_tests_keep_going_runs_the_rest
     test_every_step_exits_zero_when_every_host_succeeds
+    test_process_and_summarize_exit_1_when_make_heatmap_fails
+    test_process_exits_1_when_collect_fails_on_a_host
+    test_process_exits_0_when_every_step_succeeds
 )
 for t in "${EXIT_TESTS[@]}"; do
     [ -n "${EXIT_ONLY:-}" ] && [ "$t" != "$EXIT_ONLY" ] && continue

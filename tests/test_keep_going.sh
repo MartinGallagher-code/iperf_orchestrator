@@ -115,11 +115,47 @@ test_keep_going_continues_past_per_host_failure() {
         "expected check-iperf to run and report INSTALLED" || return 1
 }
 
+# ---- The run's exit status says what happened on the hosts (IO-045) ------
+
+# A host that cannot be reached: run --keep-going goes to the end and prints
+# its report, and its last line names every step that failed there. It
+# exited 0 on 2.13.2. The sandbox ssh, so the hosts that answer really run;
+# a work directory of each host's own (a relative one), as on most fleets;
+# --duration 10, the interval the sandbox's iperf reports (it takes no time).
+test_run_keep_going_exits_1_and_names_the_failed_steps() {
+    install_sandbox_ssh
+    write_server_list h1 h2 h3 >/dev/null
+    echo h3 > "$FAKE_BIN/unreachable"
+    run_with_fakes --start-delay 0 --duration 10 --remote-dir work run --keep-going
+    assert_status 1 "$RUN_RC" "run --keep-going with h3 unreachable" || return 1
+    assert_contains "$RUN_OUT" "Throughput summary across" "the report should still be printed" || return 1
+    local last; last=$(printf '%s\n' "$RUN_OUT" | tail -n 1)
+    assert_contains "$last" "WARN: run: " "the last line" || return 1
+    assert_contains "$last" "start-servers (h3)" "the last line" || return 1
+    assert_contains "$last" "cleanup (h3)" "the last line" || return 1
+}
+
+# ...and with every host up it still exits 0. Doctor and make-heatmap need
+# numpy and matplotlib (the Python 3.6 job has neither).
+test_run_keep_going_exits_0_when_every_step_succeeds() {
+    if ! python3 -c 'import numpy, matplotlib' 2>/dev/null; then
+        echo "    SKIP test_run_keep_going_exits_0_when_every_step_succeeds: no numpy/matplotlib"
+        return 0
+    fi
+    install_sandbox_ssh
+    write_server_list h1 h2 h3 >/dev/null
+    run_with_fakes --start-delay 0 --duration 10 --remote-dir work run --keep-going
+    assert_status 0 "$RUN_RC" "run --keep-going on a healthy fleet: $RUN_OUT" || return 1
+    assert_not_contains "$RUN_OUT" "step(s) failed" || return 1
+}
+
 run_test test_keep_going_flag_is_recognized_by_cmd_all
 run_test test_keep_going_can_appear_before_or_after_mode
 run_test test_unknown_cmd_all_argument_is_rejected
 run_test test_cmd_all_dies_without_keep_going_when_doctor_fails
 run_test test_cmd_all_continues_with_keep_going_when_doctor_fails
 run_test test_keep_going_continues_past_per_host_failure
+run_test test_run_keep_going_exits_1_and_names_the_failed_steps
+run_test test_run_keep_going_exits_0_when_every_step_succeeds
 
 report_tests
