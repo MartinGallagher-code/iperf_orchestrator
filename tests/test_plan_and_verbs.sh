@@ -137,8 +137,9 @@ test_gen_may_name_a_plan_that_does_not_exist_yet() {
 test_plan_mode_key_sets_default_run_mode() {
     write_server_list h1 h2 >/dev/null
     run_orch gen rolling
-    # A dry-run through run-tests shows the mode line without SSHing.
-    run_orch_noenv --dry-run run-tests
+    # A dry-run through run-tests shows the mode line without SSHing (its
+    # files go to a directory of its own under TMPDIR, IO-036).
+    TMPDIR="$TEST_TMPDIR" run_orch_noenv --dry-run run-tests
     assert_contains "$RUN_OUT" "Mode: rolling" "plan mode= should drive run-tests" || return 1
 }
 

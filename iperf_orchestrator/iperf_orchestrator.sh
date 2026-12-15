@@ -975,9 +975,20 @@ _ensure_run_id() {
         RUN_ID="$(_default_run_id)"
     fi
     RESULTS_DIR="$RESULTS_BASE/$RUN_ID"
+    # A dry run leaves RESULTS_BASE and its latest link alone (IO-036): what
+    # it writes (the run scripts, its logs) goes to a directory of its own,
+    # made once per invocation and named in its output.
+    if [ "${IPERF_DRY_RUN:-0}" = "1" ]; then
+        if [ -z "${_DRY_RUN_DIR:-}" ]; then
+            _DRY_RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/iperf-orch-dry-run-XXXXXX") || die "mktemp failed"
+            log "--dry-run: no run directory under $RESULTS_BASE, and latest stays where it is; this dry run writes its files to $_DRY_RUN_DIR"
+        fi
+        RESULTS_DIR="$_DRY_RUN_DIR"
+    fi
     LOGS_DIR="$RESULTS_DIR/logs"
     SCRIPTS_DIR="$RESULTS_DIR/scripts"
     mkdir -p "$RESULTS_DIR" "$LOGS_DIR" "$SCRIPTS_DIR"
+    [ -z "${_DRY_RUN_DIR:-}" ] || return 0
     # Update the latest symlink to point at this run. Best effort: a
     # non-symlink "latest" (a file or directory the user created by hand)
     # is left alone with a warning.
@@ -995,7 +1006,10 @@ _resolve_existing_run() {
     # Always follow the 'latest' symlink so each command picks up
     # whatever create-scripts most recently wrote. --run-id (set
     # _RUN_ID_EXPLICIT=1) is the only way to pin a different run.
-    if [ "${_RUN_ID_EXPLICIT:-0}" = "1" ] && [ -n "$RUN_ID" ]; then
+    if [ -n "${_DRY_RUN_DIR:-}" ]; then
+        # This invocation's dry run wrote its files here (_ensure_run_id).
+        RESULTS_DIR="$_DRY_RUN_DIR"
+    elif [ "${_RUN_ID_EXPLICIT:-0}" = "1" ] && [ -n "$RUN_ID" ]; then
         RESULTS_DIR="$RESULTS_BASE/$RUN_ID"
     elif [ -L "$RESULTS_BASE/latest" ] || [ -d "$RESULTS_BASE/latest" ]; then
         local real
@@ -1032,12 +1046,14 @@ _resolve_server_list
 LOGS_DIR="${LOGS_DIR:-}"
 RESULTS_DIR="${RESULTS_DIR:-}"
 SCRIPTS_DIR="${SCRIPTS_DIR:-}"
+_DRY_RUN_DIR=""   # set by _ensure_run_id under --dry-run (IO-036)
 
 #------------------------------------------------------------------------------
 # Logging
 #------------------------------------------------------------------------------
-# The -v trace (vlog) goes to file descriptor 3: this invocation's own error
-# output, whatever a caller has done with 1 and 2 (IO-030). A host's answer
+# The -v trace (vlog) and the --dry-run lines (IO-036) go to file descriptor
+# 3: this invocation's own error output, whatever a caller has done with 1
+# and 2 (IO-030). A host's answer
 # is read from ssh_run's standard output, its error output thrown away, and
 # a test round's output goes to that host's log; the trace was on the
 # standard output and became part of both. parallel_hosts gives each worker
@@ -1246,12 +1262,16 @@ ssh_run() {
     local host="$1"; shift
     vlog "ssh $SSH_USER@$host: $*"
     if [ "${IPERF_DRY_RUN:-0}" = "1" ]; then
-        echo "DRY-RUN ssh $SSH_USER@$host -- $*"
+        echo "DRY-RUN ssh $SSH_USER@$host -- $*" >&3
         return 0
     fi
     # shellcheck disable=SC2086
     ssh $SSH_BATCH_OPTS -- "$SSH_USER@$(_ssh_host "$host")" "$@" 3>&-
 }
+
+# _dry_run_row HOST: the line a host check prints for HOST under --dry-run,
+# which asks no host anything, in place of a verdict it did not get (IO-036).
+_dry_run_row() { printf '%-30s DRY-RUN       not asked (--dry-run)\n' "$1"; }
 
 scp_to() {
     # scp_to <local_src> <host> <remote_dst>
@@ -1261,7 +1281,7 @@ scp_to() {
         local cmd; cmd="cat > $(_shq "$dst")"
         vlog "ssh $SSH_USER@$host: $cmd < $src"
         if [ "${IPERF_DRY_RUN:-0}" = "1" ]; then
-            echo "DRY-RUN ssh $SSH_USER@$host -- $cmd < $src"
+            echo "DRY-RUN ssh $SSH_USER@$host -- $cmd < $src" >&3
             return 0
         fi
         # shellcheck disable=SC2086
@@ -1271,7 +1291,7 @@ scp_to() {
     local sh; sh=$(_scp_host "$host")
     vlog "scp $src -> $SSH_USER@$sh:$dst"
     if [ "${IPERF_DRY_RUN:-0}" = "1" ]; then
-        echo "DRY-RUN scp $src -> $SSH_USER@$sh:$dst"
+        echo "DRY-RUN scp $src -> $SSH_USER@$sh:$dst" >&3
         return 0
     fi
     # shellcheck disable=SC2086
@@ -1285,7 +1305,7 @@ scp_from() {
         local cmd; cmd="cat $(_shq "$src")"
         vlog "ssh $SSH_USER@$host: $cmd > $dst"
         if [ "${IPERF_DRY_RUN:-0}" = "1" ]; then
-            echo "DRY-RUN ssh $SSH_USER@$host -- $cmd > $dst"
+            echo "DRY-RUN ssh $SSH_USER@$host -- $cmd > $dst" >&3
             return 0
         fi
         # shellcheck disable=SC2086
@@ -1296,7 +1316,7 @@ scp_from() {
     local sh; sh=$(_scp_host "$host")
     vlog "scp $SSH_USER@$sh:$src -> $dst"
     if [ "${IPERF_DRY_RUN:-0}" = "1" ]; then
-        echo "DRY-RUN scp $SSH_USER@$sh:$src -> $dst"
+        echo "DRY-RUN scp $SSH_USER@$sh:$src -> $dst" >&3
         return 0
     fi
     # shellcheck disable=SC2086
@@ -1461,6 +1481,8 @@ _resolve_peer_bind_ips() {
     for ((i=0; i<n; i++)); do
         # The -v trace, in server-list order; never part of the address.
         [ -s "$tmpdir/$i.trace" ] && cat "$tmpdir/$i.trace" >&3
+        # A dry run asked no host: there is no address to read (IO-036).
+        [ "${IPERF_DRY_RUN:-0}" = "1" ] && continue
         ip=$(tr -d '[:space:]' < "$tmpdir/$i.ip" 2>/dev/null)
         if [ "$ip" = NO-IP ]; then
             noip+=("${hosts[$i]}")
@@ -1472,6 +1494,9 @@ _resolve_peer_bind_ips() {
         fi
     done
     rm -rf "$tmpdir"
+    if [ "${IPERF_DRY_RUN:-0}" = "1" ]; then
+        log "--dry-run: no host was asked for its '$pattern' address; the run scripts it writes connect to the login addresses"
+    fi
 
     # Without 'ip' nothing can match: say so rather than blame the pattern.
     if [ "${#noip[@]}" -gt 0 ]; then
@@ -2012,6 +2037,7 @@ _worker_run_progress() {
         printf '%-30s UNREACHABLE\n' "$host"
         return 0
     fi
+    [ "${IPERF_DRY_RUN:-0}" = "1" ] && { _dry_run_row "$host"; return 0; }
     case "$out" in
         NOT-STARTED)
             printf '%-30s NOT-STARTED\n' "$host" ;;
@@ -2143,6 +2169,7 @@ _worker_check_iperf() {
     rc=$?
     mp="?"
     [ "$rc" -eq 0 ] && mp=$(ssh_run "$host" 'command -v mpstat >/dev/null && echo yes || echo no' 2>/dev/null || echo "?")
+    [ "${IPERF_DRY_RUN:-0}" = "1" ] && { _dry_run_row "$host"; return 0; }
 
     local iperf_status=""
     if [ "$rc" -ne 0 ]; then
@@ -2189,6 +2216,7 @@ $_DAEMON_CHECK" 2>/dev/null); then
         printf "%-30s UNREACHABLE\n" "$host"
         return 1
     fi
+    [ "${IPERF_DRY_RUN:-0}" = "1" ] && { _dry_run_row "$host"; return 0; }
     result=$(printf '%s\n' "$result" | head -n1)
     result="${result% }"
     case "$result" in
@@ -3111,6 +3139,10 @@ _run_rolling() {
     log "Launched ${#pids[@]} probes; running for ${IPERF_TOTAL_TIME}s..."
     local pid
     for pid in "${pids[@]}"; do wait "$pid" || true; done
+    # A dry run's commands went to the session logs with the trace: show them.
+    if [ "${IPERF_DRY_RUN:-0}" = "1" ]; then
+        for src in "${hosts[@]}"; do cat "$LOGS_DIR/rolling_$(_sanitize_host "$src").log" >&3; done
+    fi
     log "Rolling phase complete."
 }
 
@@ -5945,10 +5977,20 @@ cmd_all() {
     cmd_check_servers;       _all_gate check-servers
     cmd_start_servers;       _all_gate start-servers
     cmd_run_tests "$mode"   # also runs create-scripts + distribute-scripts internally
-    cmd_process              # collect + parse-csv + parse-cpu + make-pivot + make-heatmap
+    if [ "${IPERF_DRY_RUN:-0}" = "1" ]; then
+        # No test ran, so there is nothing to collect or analyse (IO-036).
+        log "--dry-run: no test ran, so the analysis (collect-results, parse-csv, parse-cpu, make-pivot, make-heatmap) is skipped"
+    else
+        cmd_process          # collect + parse-csv + parse-cpu + make-pivot + make-heatmap
+    fi
     cmd_stop_servers;        _all_gate stop-servers
     _IPERF_ORCH_INTERNAL=1 cmd_cleanup
     _all_gate cleanup
+    if [ "${IPERF_DRY_RUN:-0}" = "1" ]; then
+        log "=== Dry run complete: nothing ran on any host; the run scripts it wrote are in $SCRIPTS_DIR ==="
+        trap - INT TERM
+        return 0
+    fi
     log "=== Pipeline complete ==="
     echo
 
@@ -6271,6 +6313,7 @@ cmd_stop() {
 _worker_clean_verify() {
     local host="$1"
     if ssh_run "$host" "$(_remote_dir_remove "$host")[ ! -e \"\$_iod\" ]"; then
+        [ "${IPERF_DRY_RUN:-0}" = "1" ] && { _dry_run_row "$host"; return 0; }
         printf '%-30s CLEAN\n' "$host"
     else
         printf '%-30s LEFTOVER (%s still exists or could not be removed)\n' "$host" "$REMOTE_DIR"
@@ -6311,6 +6354,10 @@ cmd_clean() {
     if [ ${#PARALLEL_FAILED[@]} -gt 0 ]; then
         die "clean: ${#PARALLEL_FAILED[@]} host(s) still have leftovers; see the lines above"
     fi
+    if [ "${IPERF_DRY_RUN:-0}" = "1" ]; then
+        log "clean: --dry-run: no host was asked, so nothing was stopped or removed"
+        return 0
+    fi
     log "clean: no trace left on any host"
 }
 
@@ -6338,7 +6385,8 @@ cmd_run() {
         fi
     fi
     _IPERF_ORCH_VERB=run cmd_all "$mode" ${pass[@]+"${pass[@]}"}
-    cmd_results_summary
+    # A dry run has no results to summarise (IO-036).
+    [ "${IPERF_DRY_RUN:-0}" = "1" ] || cmd_results_summary
 }
 
 #------------------------------------------------------------------------------

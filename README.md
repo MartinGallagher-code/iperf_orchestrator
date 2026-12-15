@@ -344,7 +344,7 @@ IPERF_DURATION=60 ./iperf-orchestrator.sh all          # env var still works
 | `IPERF_NO_NAGLE` | `--no-nagle`, `-N` | `0` | `1` disables Nagle's algorithm (iperf2 `-N`); `0` or `1` only |
 | `IPERF_BIND` | `--bind`, `-B` | *(unset)* | run the tests over the NIC matching this pattern instead of the login address (see the `--bind` section below) |
 | `IPERF_SERVER_BIND` | `--server-bind` | the `--bind` pattern | bind each `iperf -s` daemon to its matching NIC too |
-| `IPERF_DRY_RUN` | `--dry-run`, `-n` | `0` | `1` prints SSH/SCP commands instead of executing; `0` or `1` only |
+| `IPERF_DRY_RUN` | `--dry-run`, `-n` | `0` | `1` prints SSH/SCP commands (on the error output) instead of executing, and changes nothing under `RESULTS_BASE`; `0` or `1` only |
 | `IPERF_VERBOSITY` | `--verbose`/`-v`, `--quiet`/`-q` | `1` | `-v` traces every ssh/scp invocation on the error output; `-q` suppresses non-WARN/ERROR logs |
 | `SSH_USER` | `--ssh-user`, `-u` | `$USER` | SSH login user: letters, digits, `.`, `_`, `@` and `-` (see **Values that are refused**) |
 | `START_DELAY` | `--start-delay` | `30` | seconds in the future to schedule the synchronized start |
@@ -483,6 +483,8 @@ Since 2.9.0 a host failure shows in the exit status, not only in a `WARN` line, 
 `--dry-run` prints every SSH/SCP command without executing — useful for inspecting what `all` would do before unleashing it on a fleet. `--verbose` traces every ssh/scp invocation as it runs, on the error output and in the run's `orchestrator.log`; `--quiet` drops normal INFO logs and keeps only WARN/ERROR.
 
 The trace never goes to the standard output, so it is never read as part of a host's answer: `check-iperf`, `check-servers` and `status` print the same tables with `-v` as without it, and `--bind` looks up the same peer addresses. In a fan-out each host's trace is shown just before that host's lines; in `rolling` mode it goes to the host's session log (`logs/rolling_<host>.log`). Up to 2.13.2 the trace went to the standard output, where those commands took it in: `check-servers` said every host was `RUNNING`, and with `--bind` every run script was given the trace as its peers' addresses.
+
+A dry run contacts no host and changes nothing under `RESULTS_BASE`. Its `DRY-RUN` lines go where `-v`'s trace goes, so no command reads one as a host's answer. `check-iperf`, `check-servers`, `status` and `clean` print `DRY-RUN  not asked (--dry-run)` for each host instead of a verdict, and `clean` ends by saying that nothing was stopped or removed. A command that writes run files (`create-scripts`, `run-tests`, `start`, `all`, `run`) makes no run directory and leaves `latest` where it is: it writes them to a directory of its own under `$TMPDIR` and names it ("this dry run writes its files to …"). With `--bind` no host is asked for its address, so the run scripts it writes connect to the login addresses. `--dry-run all` and `--dry-run run` print the commands of every step, skip the analysis (no test ran) and exit 0. Up to 2.13.2 the `DRY-RUN` lines were read as the hosts' answers (every host `WRONG_VERSION`, `RUNNING`, `CLEAN`), a dry run moved `latest` to an empty run directory, and `run` and `all` ended with "No CSV" and exit 1.
 
 <!-- docs:end -->
 ---
@@ -926,7 +928,7 @@ export: to have `process` write it, set `IPERF_OVERLAY=1` as well.
 <!-- docs:run-directories -->
 ## Stateless mode and run directories
 
-There is no state file. Each invocation that produces results creates a fresh `./results/<run-id>/` directory (run-id = timestamp), and `./results/latest` is updated to point at it. Read-side commands (`parse-csv`, `parse-cpu`, `make-pivot`, `make-heatmap`, `results-summary`, `export-overlay`) follow `latest` by default, or take `--run-id <id>` to address a specific run. `status` derives state by probing hosts live (running `iperf -v` and `pgrep iperf` on each).
+There is no state file. Each invocation that produces results creates a fresh `./results/<run-id>/` directory (run-id = timestamp), and `./results/latest` is updated to point at it (a `--dry-run` does neither; see `--dry-run`). Read-side commands (`parse-csv`, `parse-cpu`, `make-pivot`, `make-heatmap`, `results-summary`, `export-overlay`) follow `latest` by default, or take `--run-id <id>` to address a specific run. `status` derives state by probing hosts live (running `iperf -v` and `pgrep iperf` on each).
 
 Every subcommand is safe to re-run individually. Common workflows:
 
