@@ -1339,6 +1339,20 @@ bundle-controlled strings to a shell.
 <!-- docs:end -->
 ---
 
+<!-- docs:contributing -->
+## Contributing
+
+Contributions are welcome. So that they can be offered under both the
+project's licence and commercial licences, each pull request needs its
+author's agreement to the
+[contributor licence agreement](https://github.com/MartinGallagher-code/iperf_orchestrator/blob/main/CLA.md);
+you keep the copyright in your work.
+[CONTRIBUTING.md](https://github.com/MartinGallagher-code/iperf_orchestrator/blob/main/CONTRIBUTING.md)
+says how.
+
+<!-- docs:end -->
+---
+
 <!-- docs:license -->
 ## License
 

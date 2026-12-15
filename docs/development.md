@@ -26,5 +26,10 @@ SPDX-FileCopyrightText: 2026 Martin J. Gallagher
 ```
 
 ```{include} ../README.md
+:start-after: <!-- docs:contributing -->
+:end-before: <!-- docs:end -->
+```
+
+```{include} ../README.md
 :start-after: <!-- docs:license -->
 ```
