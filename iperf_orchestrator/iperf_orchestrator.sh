@@ -593,6 +593,9 @@ fi
 #                          words separated by spaces (split as always)
 #   hosts, --single-server letters, digits, '.', '_', ':', '%', '-'; an
 #                          IPv6 address may be in one pair of [ ]
+#   on/off settings        0 or 1 (_check_switch): -N, --dry-run,
+#                          --allow-shared-remote-dir and the --overlay
+#                          switches (anything else used to read as off)
 #
 # The host check is in _validate_server_list, which every command that
 # contacts hosts runs first. --bind / --server-bind are patterns matched
@@ -636,6 +639,17 @@ _check_iperf_value() {
     esac
 }
 
+# _check_switch NAMES VALUE: an on/off setting is 0 or 1 (shared_tools
+# IO-028). Every use of one tests for exactly 1, so anything else -- 'yes',
+# 'true', 'on' -- was silently off: IPERF_DRY_RUN=true ran for real.
+# Refused instead, as the other values are. For any new on/off setting.
+_check_switch() {
+    case "$2" in
+        0|1) ;;
+        *) _value_refused "$1" "$2" "an on/off setting is 0 or 1 (not yes, true or on)" ;;
+    esac
+}
+
 _validate_values() {
     [ "${_IPERF_NO_VALUE_CHECKS:-0}" = 1 ] && return 0
     local LC_ALL=C
@@ -663,6 +677,13 @@ _validate_values() {
     if [ -n "$IPERF_SINGLE_SERVER" ] && ! _host_ok "$IPERF_SINGLE_SERVER"; then
         _value_refused "--single-server / IPERF_SINGLE_SERVER" "$IPERF_SINGLE_SERVER" "$_HOST_RULE"
     fi
+    _check_switch "--no-nagle / IPERF_NO_NAGLE / no_nagle= in the plan" "$IPERF_NO_NAGLE"
+    _check_switch "--dry-run / IPERF_DRY_RUN" "$IPERF_DRY_RUN"
+    _check_switch "--allow-shared-remote-dir / IPERF_ALLOW_SHARED_REMOTE_DIR" "$IPERF_ALLOW_SHARED_REMOTE_DIR"
+    _check_switch "--overlay / IPERF_OVERLAY" "$IPERF_OVERLAY"
+    _check_switch "--overlay-append / IPERF_OVERLAY_APPEND" "$IPERF_OVERLAY_APPEND"
+    _check_switch "--overlay-reduce / IPERF_OVERLAY_REDUCE" "$IPERF_OVERLAY_REDUCE"
+    _check_switch "--overlay-no-meta / IPERF_OVERLAY_META" "$IPERF_OVERLAY_META"
     return 0
 }
 

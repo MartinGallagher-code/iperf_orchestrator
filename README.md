@@ -337,10 +337,10 @@ IPERF_DURATION=60 ./iperf-orchestrator.sh all          # env var still works
 | `IPERF_LENGTH` | `--length`, `-l` | *(unset)* | TCP read/write buffer size, e.g. `128K` (iperf2 `-l`) |
 | `IPERF_WINDOW` | `--window`, `-w` | *(unset)* | TCP window / socket buffer (iperf2 `-w`) |
 | `IPERF_MSS` | `--mss`, `-M` | *(unset)* | TCP maximum segment size (iperf2 `-M`) |
-| `IPERF_NO_NAGLE` | `--no-nagle`, `-N` | `0` | disable Nagle's algorithm (iperf2 `-N`) |
+| `IPERF_NO_NAGLE` | `--no-nagle`, `-N` | `0` | `1` disables Nagle's algorithm (iperf2 `-N`); `0` or `1` only |
 | `IPERF_BIND` | `--bind`, `-B` | *(unset)* | run the tests over the NIC matching this pattern instead of the login address (see the `--bind` section below) |
 | `IPERF_SERVER_BIND` | `--server-bind` | the `--bind` pattern | bind each `iperf -s` daemon to its matching NIC too |
-| `IPERF_DRY_RUN` | `--dry-run`, `-n` | `0` | print SSH/SCP commands instead of executing |
+| `IPERF_DRY_RUN` | `--dry-run`, `-n` | `0` | `1` prints SSH/SCP commands instead of executing; `0` or `1` only |
 | `IPERF_VERBOSITY` | `--verbose`/`-v`, `--quiet`/`-q` | `1` | `-v` prints every ssh/scp invocation; `-q` suppresses non-WARN/ERROR logs |
 | `SSH_USER` | `--ssh-user`, `-u` | `$USER` | SSH login user: letters, digits, `.`, `_`, `@` and `-` (see **Values that are refused**) |
 | `START_DELAY` | `--start-delay` | `30` | seconds in the future to schedule the synchronized start |
@@ -995,6 +995,7 @@ Since 2.11.0 a value that can never be a run id, a path, a user name, an iperf v
 | SSH user | `--ssh-user`, `SSH_USER`, plan `ssh_user=` | letters, digits, `.`, `_`, `@` and `-`; not starting with `-` |
 | iperf values | `--bandwidth`, `--length`, `--window`, `--mss`, their `IPERF_*` variables and plan keys | letters, digits, `.`, `,`, `:`, `+` and `-`, in words separated by spaces (split into words, as always) |
 | host | server-list and plan host lines, `--single-server` | letters, digits, `.`, `_`, `:`, `%` and `-`; an IPv6 address may be in one pair of `[ ]` (`[fe80::1%eth0]`) |
+| on/off setting | `IPERF_NO_NAGLE` and plan `no_nagle=`, `IPERF_DRY_RUN`, `IPERF_ALLOW_SHARED_REMOTE_DIR`, `IPERF_OVERLAY`, `IPERF_OVERLAY_APPEND`, `IPERF_OVERLAY_REDUCE`, `IPERF_OVERLAY_META` | `0` or `1` (empty is the default). Up to 2.13.2 anything else, `yes`, `true` and `on` included, was silently off: `no_nagle=yes` ran without `-N`, and `IPERF_DRY_RUN=true` ran for real |
 
 A refused setting stops the command with exit status 2 and names the value and every place it can be set. So does a number that is not one or is out of range (`--port`, `--duration`, `--streams`, `--host-flows`, `--total-time`, `--ssh-jobs`, `--start-delay`); when it came from the plan, the message names the plan's key and the plan file too: `IPERF_STREAMS / --streams / streams= in the plan ./iperf_plan.conf must be a non-negative integer (got 'four')` (up to 2.13.2 it named only the flag and the variable). A refused host stops every command that contacts hosts (`status` included) with exit status 1 and lists every entry it refused; `gen` writes no plan from such a list. `--bind` and `--server-bind` are patterns matched against `ip addr` output, not values, and are not checked. `help` and `version` still run whatever is set.
 
