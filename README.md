@@ -689,6 +689,17 @@ column (`test_start`, `filename`) got a stray `\r`; `make-pivot`,
   does.
 - The bar chart underneath ranks hosts by mean outgoing Mbps with peak CPU% labeled when available
 
+### `results-summary`
+- It works out one value per directed path by the pivot's rule (overlapping
+  tests added, tests at different times averaged), so its count of
+  "measured directions", its centiles, mean and "Slowest 5" are over the
+  pivot's cells, not over CSV rows: a `--host-flows 2` run counts each path
+  once, at the sum of its two flows, and a `rolling` run counts each path
+  once, at the mean of its probes.
+- "errored/missing" counts each path with rows but no number once (its one
+  `-(N)` cell in the pivot), and each row that names no host (a log with no
+  header, or one that could not be read).
+
 <!-- docs:end -->
 ---
 

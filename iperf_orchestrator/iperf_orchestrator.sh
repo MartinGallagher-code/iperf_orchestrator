@@ -4817,23 +4817,81 @@ cmd_results_summary() {
     "$PYTHON_BIN" - "$csv" "$cpu_csv" "$PROG" <<'PYEOF'
 import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]  # PY_NO_CWD (IO-010)
 import csv, sys, os, statistics, textwrap
+from collections import defaultdict
 
 in_csv = sys.argv[1]
 cpu_csv = sys.argv[2] if len(sys.argv) > 2 else ""
 prog = sys.argv[3] if len(sys.argv) > 3 else "iperf-orchestrator"
 
-vals = []        # (mbps, source, target)
-errors = 0
+# One value per directed path, by make-pivot's rule (the same _row_start
+# and _cell_value as make-pivot and make-heatmap): rows whose test windows
+# overlap are added (--host-flows), groups at different times averaged
+# (rolling). So the count, centiles and "Slowest 5" are over the pivot's
+# cells, not over CSV rows.
+def _ts(s):
+    if not s or len(s) < 14:
+        return None
+    try:
+        from datetime import datetime
+        secs = datetime.strptime(s[:14], "%Y%m%d%H%M%S").timestamp()
+        if len(s) > 15 and s[14] == ".":
+            try:
+                secs += float("0." + s[15:].strip())
+            except ValueError:
+                pass
+        return secs
+    except Exception:
+        return None
+
+def _row_start(row):
+    raw = (row.get("test_start") or "").strip()
+    if raw:
+        try:
+            return float(raw)
+        except ValueError:
+            pass
+    return _ts(row.get("timestamp", ""))
+
+def _cell_value(samples):
+    timed = [x for x in samples if x[0] is not None and x[1] > 0]
+    if not timed:
+        return sum(x[2] for x in samples) / float(len(samples))
+    timed.sort(key=lambda x: x[0])
+    clusters, cur, cur_end = [], [], None
+    for start, dur, mbps in timed:
+        if cur and cur_end is not None and start >= cur_end:
+            clusters.append(cur)
+            cur, cur_end = [], None
+        cur.append(mbps)
+        end = start + dur
+        cur_end = end if cur_end is None else max(cur_end, end)
+    if cur:
+        clusters.append(cur)
+    return sum(sum(c) for c in clusters) / float(len(clusters))
+
+paths = set()                 # every (source, target) with a row
+acc = defaultdict(list)       # (source, target) -> [(start, duration, mbps)]
+unnamed = 0                   # rows naming no host (NO_HEADER, READ_ERROR)
 with open(in_csv) as f:
     for row in csv.DictReader(f):
-        v = row.get("mbps") or ""
-        if v == "":
-            errors += 1
+        s, t = row.get("source", ""), row.get("target", "")
+        if not s or not t:
+            unnamed += 1
+            continue
+        paths.add((s, t))
+        try:
+            v = float(row.get("mbps") or "")
+        except ValueError:
             continue
         try:
-            vals.append((float(v), row.get("source",""), row.get("target","")))
+            d = float(row.get("duration_s") or "0")
         except ValueError:
-            errors += 1
+            d = 0.0
+        acc[(s, t)].append((_row_start(row), d, v))
+
+vals = [(_cell_value(acc[p]), p[0], p[1]) for p in acc]   # (mbps, source, target)
+# A path with rows but no number counts once, as its one -(N) pivot cell.
+errors = len(paths) - len(acc) + unnamed
 
 if not vals:
     print("No measured throughput rows in", in_csv)
@@ -4866,9 +4924,13 @@ hints = []
 p50 = pct(50)
 
 if errors:
+    where = "they show as -(N) cells in the pivot"
+    if unnamed:
+        where = (f"{unnamed} of them from a log that names no host (its status is "
+                 f"in iperf_results.csv), any others as -(N) cells in the pivot")
     hints.append(
-        f"{errors} direction(s) produced no measurement -- they show as -(N) "
-        f"cells in the pivot. `{prog} status` probes daemons, iperf2 and live "
+        f"{errors} direction(s) produced no measurement -- {where}. "
+        f"`{prog} status` probes daemons, iperf2 and live "
         f"progress on every host; `{prog} check-iperf` verifies the installs.")
 
 if p50 > 0 and mbps[0] < 0.5 * p50:
