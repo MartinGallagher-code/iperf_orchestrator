@@ -4,6 +4,108 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.6.0] - 2026-12-15
+
+A run's daemons, interrupts, report and exit status, fixed (shared_tools
+tickets IO-024, IO-041, IO-042, IO-045, IO-046 and IO-077, found while
+writing the book on iperf-orchestrator). **These change what worked
+before**, as a major version would; they come as 3.6.0 because 3.0.0, the
+first major version of this series, has not been published: `run` and
+`all` exit 1 when a step failed on any host, where `--keep-going` (and,
+for a host's part of the round or a step of the analysis, even without
+it) let them exit 0; and `process` and `summarize` exit 1 when one of
+their steps failed. Also: `run` and `all` stop the daemons when they stop
+at a failed step, Ctrl-C protects `start` from its first step, the round
+opens its ssh sessions at most `--ssh-jobs` at a time, and `run-tests`
+runs the run `create-scripts` staged.
+
+### Changed
+
+- **`run` and `all` exit 1 when a step failed, and their last line names
+  each step and its hosts** (IO-045). With `--keep-going` they went on
+  past a failed step and exited 0, so a script or CI job could not tell a
+  clean run from one that lost hosts. They still go on, but exit 1 at the
+  end, after the report, and the last line says what failed, e.g.
+  `WARN: run: 2 step(s) failed: start-servers (node06); cleanup (node06)`.
+  Without `--keep-going`, a failed stop-servers or cleanup no longer
+  stops the run before its report (it prints the pivot and summary, then
+  exits 1), and a failed step of the analysis, which the run passed over,
+  now counts. Up to the round, a failed step still stops the run, as
+  before.
+  Exit 0 now means every step succeeded on every host. What exited 0 and
+  now exits 1:
+  - `run --keep-going` / `all --keep-going` when start-servers,
+    distribute-scripts, a host's part of the round, collect-results,
+    stop-servers or cleanup failed on a host, or doctor failed;
+  - `run` / `all` without `--keep-going` when a host's part of the round
+    ended in an error, collect-results failed on a host, or parse-csv,
+    parse-cpu, make-pivot or make-heatmap failed (`run` exited with
+    results-summary's status, `all` with 0).
+  `run-tests`' own exit status is unchanged. `--help-advanced` and
+  README ("Exit status", `--keep-going`) say so.
+- **`process` and `summarize` exit 1 when one of their steps failed**
+  (IO-077). `process` ran collect-results, parse-csv, parse-cpu,
+  make-pivot and make-heatmap without looking at their statuses, and
+  ended on a test that is true without `--overlay`, so it exited 0 when a
+  host was never collected from or make-heatmap failed for want of numpy
+  (with `--overlay`, it took export-overlay's status). `summarize` took
+  results-summary's. Every step still runs whatever an earlier one did;
+  each failure is recorded, and the last line names them
+  (`WARN: process: 1 step(s) failed: make-heatmap`). What exited 0 and
+  now exits 1:
+  - `process` when collect-results failed on a host, or parse-csv,
+    parse-cpu, make-pivot or make-heatmap failed (with `--overlay`: when
+    one of those failed and export-overlay did not);
+  - `summarize` when one of those failed and results-summary did not.
+  A step that cannot go on at all (make-pivot with no CSV) still stops
+  them, as before. README ("Exit status") says so.
+- **`run-tests` runs the run `create-scripts` staged** (IO-046). Without
+  `--run-id` it always started a new run, so `create-scripts`,
+  `distribute-scripts`, `run-tests` made two runs: one with scripts and
+  nothing else, whose scripts stayed on every host until cleaned, and the
+  one that ran. When `latest` names a run with run scripts whose round has
+  not begun, `run-tests` (and `start`, which calls it) now runs that run,
+  logging `Run ID: <id> (staged by create-scripts)`, and still writes and
+  copies its scripts again with its own settings. After a round, or with
+  `--run-id`, it works as before. `--help-advanced` and README say so.
+
+### Fixed
+
+- **`run` and `all` stop the daemons when they stop at a failed step**
+  (IO-024). A step that ended the run with an error (a gate without
+  `--keep-going`, a host the bind check could not resolve, a step of the
+  analysis that could not go on) left the iperf daemons running on every
+  host until someone ran `stop`. From start-servers until stop-servers has
+  run, such an exit now stops this run and its daemons first, and keeps
+  its exit status; the files on the hosts stay.
+  `--single-server` with another mode, or naming a host not in the list,
+  is refused by `run`, `all` and `start` before any host is contacted
+  (it was found after the daemons were up). `start` still leaves its
+  daemons running when it stops, and now says so in its error.
+- **Ctrl-C protects `start` from its first step, and a second Ctrl-C does
+  not cut the stop short** (IO-041). `start` installed its handler only
+  when the round began, so a Ctrl-C or SIGTERM while it was starting the
+  daemons ended it (143) with the ones already up left running; it now
+  stops them and exits 130. Once the stop has begun, a second Ctrl-C or
+  SIGTERM no longer kills it halfway: it says the stop is still going
+  (and that `kill -9` ends it at once, leaving the rest running) and
+  finishes it. README says so.
+- **The round opens its ssh sessions at most `--ssh-jobs` at a time**
+  (IO-042). A `parallel` round, an all-to-one round (`--single-server`)
+  and `rolling` mode opened a session to every host at the same moment,
+  whatever `--ssh-jobs` said, so a jump host's sshd refused the logins
+  beyond its `MaxStartups` and those hosts lost their tests. A session now
+  opens only while fewer than `--ssh-jobs` are still logging in (each
+  first prints `iperf-orchestrator: session open`, which starts its
+  `logs/run_<host>.log`); all stay open together during the round. The
+  hosts still start together at the scheduled moment when `--start-delay`
+  covers the opening; when it did not, the round warns, naming
+  `--start-delay`. The sessions that start the receiving hosts' sampling
+  in the sequential modes go through the same limit, and a host whose part
+  of the round failed is named rightly when the receivers' sessions are in
+  the round too. The help, the settings table, the `--ssh-jobs` section
+  and "How it works" say so.
+
 ## [3.5.0] - 2026-12-15
 
 The run script in the sequential and rolling modes, and `status`, fixed
