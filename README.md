@@ -359,7 +359,7 @@ IPERF_DURATION=60 ./iperf-orchestrator.sh all          # env var still works
 | `IPERF_RUN_ID` | `--run-id` | auto-timestamp on write; `latest` symlink on read | which run subdir to address: letters, digits, `.`, `_` and `-` (see **Values that are refused**) |
 | `IPERF_PORT` | `--port` | `5001` | iperf2 listening port |
 | `IPERF_DURATION` | `--duration`, `-d` | `10` | seconds per test |
-| `IPERF_TEST_TIMEOUT` | `--test-timeout` | `duration + 30` | hard cap per iperf -c, enforced with coreutils `timeout` on the remote host; `0` disables |
+| `IPERF_TEST_TIMEOUT` | `--test-timeout` | `duration + 30` | hard cap per iperf -c, enforced with coreutils `timeout` on the remote host; `0` disables; otherwise it must be longer than the duration (see **Run modes**) |
 | `IPERF_SINGLE_SERVER` | `--single-server` | *(unset)* | sequential-host mode only: one all→one round against this host instead of the host-at-a-time sweep |
 | `IPERF_STREAMS` | `--streams`, `-P` | `1` | parallel TCP streams within each test (iperf2 `-P`) |
 | `IPERF_SSH_JOBS` | `--ssh-jobs`, `-j` | 4×cores, capped at 32 | max concurrent SSH/SCP fan-out (capped concurrency) |
@@ -547,11 +547,17 @@ seconds; `--test-timeout SECONDS` overrides it, and `--test-timeout 0`
 disables the cap. A test killed by the cap has `# killed by test timeout
 after Ns` in its own test log, in every mode, and its row in
 `iperf_results.csv` is a `NO_SUMMARY` with `killed by test timeout after Ns`
-in the `error` column (and so in the overlays' `err=`). The sender's `[FAIL]`
-line in `logs/run_<host>.log` (`logs/rolling_<host>.log` in `rolling`) says
-the same. 2.13.2 and earlier said it only in the run scripts' `[FAIL]` line
-(`rolling`'s said `exit_status=124`), and the test log had just
-`# exit_status: 124`, which `parse-csv` now reads the same way.
+in the `error` column (and so in the overlays' `err=`). The sender's
+`[FAIL]` line in `logs/run_<host>.log` (`logs/rolling_<host>.log` in
+`rolling`) says the same. 2.13.2 and earlier said it only in the run
+scripts' `[FAIL]` line (`rolling`'s said `exit_status=124`), and the test
+log had just `# exit_status: 124`, which `parse-csv` now reads the same way.
+iperf2 prints a test's summary only when its `-t` window ends, so a cap that
+is not longer than the duration would kill every test before it reports: it
+is refused before anything runs, with exit status 2 and a message naming
+both settings, against the duration the run will use (`run --for N` sets it,
+outside `rolling`). (2.13.2 and earlier accepted it, and every direction
+came back `NO_SUMMARY` from a run that exited 0.)
 
 <!-- docs:end -->
 ---

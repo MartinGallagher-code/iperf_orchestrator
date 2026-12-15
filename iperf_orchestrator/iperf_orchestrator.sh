@@ -602,6 +602,18 @@ _validate_numbers() {
     [ "$IPERF_PORT" -le 65535 ] || _flag_die "IPERF_PORT / --port$(_plan_src IPERF_PORT port) must be <= 65535 (got $IPERF_PORT)"
 }
 
+# _check_test_timeout [DURATION_NAMES]: iperf2 prints a test's summary only
+# when its -t window ends, so a per-test limit that is not longer than the
+# duration kills every client before it reports: every direction comes back
+# NO_SUMMARY and the run still exits 0 (IO-066). 0 (no limit) and an unset
+# limit (duration + 30) are fine. After _validate_numbers; run calls it
+# itself, once --for has set the duration the run will use.
+_check_test_timeout() {
+    [ -n "$IPERF_TEST_TIMEOUT" ] && [ "$IPERF_TEST_TIMEOUT" -ne 0 ] || return 0
+    [ "$IPERF_TEST_TIMEOUT" -gt "$IPERF_DURATION" ] && return 0
+    _flag_die "IPERF_TEST_TIMEOUT / --test-timeout ($IPERF_TEST_TIMEOUT) must be longer than ${1:-IPERF_DURATION / --duration} ($IPERF_DURATION), or 0 for no limit: iperf2 prints a test's summary only when its -t ends, so this limit would kill every test before it reports. Nothing was run and no host was contacted."
+}
+
 #------------------------------------------------------------------------------
 # Values that can never be valid (shared_tools IO-002)
 #
@@ -1745,7 +1757,9 @@ GLOBAL FLAGS (override env vars; both --flag value and --flag=value work):
     --test-timeout SECONDS     hard cap per iperf -c, enforced with coreutils
                                'timeout' on the remote host so a wedged client
                                can't stall the round (default: duration + 30;
-                               0 disables the cap)
+                               0 disables the cap). Must be longer than the
+                               duration, or every test is killed before it
+                               reports
     --single-server HOST       sequential-host mode only: run one all->one
                                round -- every other host tests against HOST at
                                once -- instead of the host-at-a-time sweep
@@ -2019,7 +2033,7 @@ EOF
     # help-advanced shows each setting as it stands, a refused one too, and
     # says what every other command would refuse at startup (IO-034).
     local refused
-    if ! refused=$( { _validate_numbers; _validate_values; _validate_overlay; } 2>&1 >/dev/null ); then
+    if ! refused=$( { _validate_numbers; _check_test_timeout; _validate_values; _validate_overlay; } 2>&1 >/dev/null ); then
         refused="${refused##*$'\n'}"
         refused="${refused#iperf-orchestrator: }"
         refused="${refused% Nothing was run and no host was contacted.}"
@@ -6679,6 +6693,12 @@ cmd_run() {
             IPERF_DURATION="$for_secs"
         fi
     fi
+    # The test timeout against the duration this run will use (IO-066).
+    if [ -n "$for_secs" ] && [ "$mode" != "rolling" ]; then
+        _check_test_timeout "run --for"
+    else
+        _check_test_timeout
+    fi
     _check_mode run "$mode"
     _IPERF_ORCH_VERB=run cmd_all "$mode" ${pass[@]+"${pass[@]}"}
     # A dry run has no results to summarise (IO-036).
@@ -6771,7 +6791,10 @@ fi
 # first, as when these checks ran before the dispatcher.
 case "$cmd" in
     ""|help|-h|--help|help-advanced|--help-advanced|version|--version) ;;
-    *) _validate_numbers ;;
+    # run checks the test timeout itself, against the duration run --for
+    # gives it (IO-066).
+    run) _validate_numbers ;;
+    *) _validate_numbers; _check_test_timeout ;;
 esac
 
 # A plan named explicitly (--plan / $IPERF_PLAN) that doesn't exist is an

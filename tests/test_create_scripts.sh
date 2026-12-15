@@ -421,7 +421,8 @@ test_generated_script_caps_each_test_by_default() {
 
 test_generated_script_honors_explicit_test_timeout() {
     write_servers_only h0 h1
-    run_orch --test-timeout 5 create-scripts >/dev/null 2>&1
+    # A limit must be longer than the duration (IO-066), so a 2s test.
+    run_orch --duration 2 --test-timeout 5 create-scripts >/dev/null 2>&1
     local s
     s=$(find "$(scripts_dir)" -name 'run_*.sh' | head -n1)
     grep -q '^TEST_TIMEOUT=5$' "$s" || {
@@ -453,9 +454,69 @@ test_test_timeout_rejects_garbage() {
     assert_contains "$RUN_OUT" "non-negative integer" || return 1
 }
 
+# ---- A limit no longer than the test (IO-066) --------------------------------
+#
+# iperf2 prints a test's summary only when -t ends, so `timeout 5s iperf -c
+# ... -t 10` kills every client before it reports: every direction comes
+# back NO_SUMMARY and the run exits 0. 2.13.2 wrote such scripts.
+
+test_test_timeout_not_longer_than_the_duration_is_refused() {
+    write_servers_only h0 h1
+    local t
+    for t in 5 10; do
+        rm -rf "$RESULTS_BASE"
+        run_orch --duration 10 --test-timeout "$t" create-scripts
+        assert_status 2 "$RUN_RC" "--test-timeout $t with --duration 10: $RUN_OUT" || return 1
+        assert_contains "$RUN_OUT" "IPERF_TEST_TIMEOUT / --test-timeout ($t) must be longer than IPERF_DURATION / --duration (10)" || return 1
+        [ -z "$(find "$RESULTS_BASE" -name 'run_*.sh' 2>/dev/null)" ] || { echo "scripts were written" >&2; return 1; }
+    done
+}
+
+test_test_timeout_zero_or_longer_than_the_duration_is_accepted() {
+    write_servers_only h0 h1
+    run_orch --duration 10 --test-timeout 0 create-scripts
+    assert_status 0 "$RUN_RC" "--test-timeout 0 is no limit: $RUN_OUT" || return 1
+    grep -q '^TEST_TIMEOUT=0$' "$(find "$(scripts_dir)" -name 'run_*.sh' | head -n1)" || return 1
+    rm -rf "$RESULTS_BASE"
+    run_orch --duration 2 --test-timeout 5 create-scripts
+    assert_status 0 "$RUN_RC" "--test-timeout 5 with --duration 2: $RUN_OUT" || return 1
+    grep -q '^TEST_TIMEOUT=5$' "$(find "$(scripts_dir)" -name 'run_*.sh' | head -n1)" || return 1
+}
+
+# run --for sets the duration (outside rolling), so the check uses it.
+test_run_checks_the_test_timeout_against_run_for() {
+    install_sandbox_ssh
+    write_servers_only h0 h1
+    PATH="$FAKE_BIN:$PATH" run_orch --test-timeout 5 run sequential-pair --for 10
+    assert_status 2 "$RUN_RC" "--test-timeout 5 run --for 10: $RUN_OUT" || return 1
+    assert_contains "$RUN_OUT" "--test-timeout (5) must be longer than run --for (10)" || return 1
+    [ ! -s "$FAKE_SSH_LOG" ] || { echo "a host was touched:" >&2; cat "$FAKE_SSH_LOG" >&2; return 1; }
+    # The duration alone passes; the one --for gives does not.
+    PATH="$FAKE_BIN:$PATH" run_orch --duration 2 --test-timeout 5 run sequential-pair --for 10
+    assert_status 2 "$RUN_RC" "--duration 2 --test-timeout 5 run --for 10: $RUN_OUT" || return 1
+    [ ! -s "$FAKE_SSH_LOG" ] || { echo "a host was touched:" >&2; cat "$FAKE_SSH_LOG" >&2; return 1; }
+}
+
+test_run_for_can_make_a_long_test_timeout_fit() {
+    # --duration 30 alone would be refused with --test-timeout 20, but this
+    # run's tests last 10 seconds. Stub the pipeline: only the check matters.
+    cmd_all()             { echo "STUB all dur=$IPERF_DURATION"; }
+    cmd_results_summary() { :; }
+    IPERF_DURATION=30 IPERF_TEST_TIMEOUT=20
+    local out; out=$(cmd_run sequential-pair --for 10 2>&1)
+    assert_contains "$out" "STUB all dur=10" "$out" || return 1
+    # In rolling mode --for is the total time, and the duration stays 30.
+    out=$( (cmd_run rolling --for 600) 2>&1 ); local rc=$?
+    assert_status 2 "$rc" "rolling: $out" || return 1
+}
+
 run_test test_generated_script_caps_each_test_by_default
 run_test test_generated_script_honors_explicit_test_timeout
 run_test test_generated_script_test_timeout_zero_disables_the_cap
 run_test test_test_timeout_rejects_garbage
+run_test test_test_timeout_not_longer_than_the_duration_is_refused
+run_test test_test_timeout_zero_or_longer_than_the_duration_is_accepted
+run_test test_run_checks_the_test_timeout_against_run_for
+run_test test_run_for_can_make_a_long_test_timeout_fit
 
 report_tests
