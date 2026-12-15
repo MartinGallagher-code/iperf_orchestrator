@@ -2931,6 +2931,21 @@ _orchestrator_signal_cleanup() {
     exit 130
 }
 
+# _check_mode VERB MODE: refuse a run mode that is none of the four (IO-023).
+# One typed on the command line is refused as an unknown argument, so a bad
+# MODE here came from the plan's mode= or IPERF_MODE. gen, start, run, all
+# and run-tests check it after reading their own arguments, so a mode given
+# there still wins (`gen parallel` repairs the plan), and before they contact
+# any host.
+_check_mode() {
+    case "$2" in
+        parallel|sequential-host|sequential-pair|rolling) return 0 ;;
+    esac
+    local from="IPERF_MODE / mode= in the plan"
+    [ -n "$PLAN_FILE" ] && [ -f "$PLAN_FILE" ] && from+=" $(_plan_name)"
+    die "$1: unknown mode $(_shown "$2") from $from (expected parallel, sequential-host, sequential-pair or rolling). No host was contacted."
+}
+
 cmd_run_tests() {
     # --keep-going, or a caller's (all, start, run) own keep_going, lets
     # the round go ahead when distributing the scripts failed on a host.
@@ -2947,10 +2962,7 @@ cmd_run_tests() {
         esac
     done
     mode="${mode:-${IPERF_MODE:-parallel}}"
-    case "$mode" in
-        parallel|sequential-host|sequential-pair|rolling) ;;
-        *) die "unknown mode: $mode (expected parallel|sequential-host|sequential-pair|rolling)" ;;
-    esac
+    _check_mode run-tests "$mode"
     if [ -n "$IPERF_SINGLE_SERVER" ] && [ "$mode" != "sequential-host" ]; then
         die "--single-server only applies to sequential-host mode (got $mode)"
     fi
@@ -6175,9 +6187,10 @@ cmd_all() {
         case "$arg" in
             --keep-going)                              keep_going=1 ;;
             parallel|sequential-host|sequential-pair|rolling)  mode="$arg" ;;
-            *) die "cmd_all: unknown argument: $arg (expected mode and/or --keep-going)" ;;
+            *) die "${_IPERF_ORCH_VERB:-all}: unknown argument: $arg (expected mode and/or --keep-going)" ;;
         esac
     done
+    _check_mode "${_IPERF_ORCH_VERB:-all}" "$mode"
 
     # The pipeline ends by deleting REMOTE_DIR on every host: refuse one
     # that can never be the tool's own before anything starts (IO-004).
@@ -6415,6 +6428,7 @@ cmd_gen() {
             *) die "gen: unknown argument: $a (expected a mode and/or --grid)" ;;
         esac
     done
+    _check_mode gen "$mode"
     _validate_server_list
 
     # If the input is already a grid (re-gen from a hand-edited plan),
@@ -6512,6 +6526,7 @@ cmd_start() {
         esac
     done
     [ -n "$mode" ] || mode="${IPERF_MODE:-parallel}"
+    _check_mode start "$mode"
     cmd_start_servers
     if [ ${#PARALLEL_FAILED[@]} -gt 0 ] && [ "$keep_going" != "1" ]; then
         die "start-servers had ${#PARALLEL_FAILED[@]} failure(s); fix the hosts or pass --keep-going"
@@ -6626,6 +6641,7 @@ cmd_run() {
             IPERF_DURATION="$for_secs"
         fi
     fi
+    _check_mode run "$mode"
     _IPERF_ORCH_VERB=run cmd_all "$mode" ${pass[@]+"${pass[@]}"}
     # A dry run has no results to summarise (IO-036).
     [ "${IPERF_DRY_RUN:-0}" = "1" ] || cmd_results_summary

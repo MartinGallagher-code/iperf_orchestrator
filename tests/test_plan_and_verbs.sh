@@ -280,6 +280,76 @@ test_gen_writes_the_optional_keys_only_when_set() {
     assert_contains "$(cat iperf_plan.conf)" "# ssh_jobs=3 start_delay=12 output=$TEST_TMPDIR/out" || return 1
 }
 
+# ---- mode= is checked before any host is contacted (IO-023) ----------------
+#
+# 2.13.2 took the plan's mode= as it was: gen copied a misspelt one into the
+# plan it wrote, run and all refused it as "cmd_all: unknown argument", and
+# start started every daemon before it died at the tests.
+
+_plan_with_bad_mode() {
+    install_fake_ssh
+    printf '# mode=paralel\nh1\nh2\n' > iperf_plan.conf
+}
+
+test_start_with_a_bad_plan_mode_starts_no_daemon() {
+    _plan_with_bad_mode
+    PATH="$FAKE_BIN:$PATH" run_orch_noenv start
+    assert_ne 0 "$RUN_RC" "start with mode=paralel should fail" || return 1
+    assert_contains "$RUN_OUT" "start: unknown mode 'paralel' from IPERF_MODE / mode= in the plan ./iperf_plan.conf" || return 1
+    if grep -q "start-server" "$FAKE_SSH_LOG"; then
+        echo "start started a daemon before refusing the mode:" >&2; cat "$FAKE_SSH_LOG" >&2
+        return 1
+    fi
+    [ ! -s "$FAKE_SSH_LOG" ] || { echo "start contacted a host" >&2; return 1; }
+}
+
+test_run_with_a_bad_plan_mode_names_mode_not_cmd_all() {
+    _plan_with_bad_mode
+    PATH="$FAKE_BIN:$PATH" run_orch_noenv run
+    assert_ne 0 "$RUN_RC" "run with mode=paralel should fail" || return 1
+    assert_contains "$RUN_OUT" "run: unknown mode 'paralel'" || return 1
+    assert_contains "$RUN_OUT" "mode= in the plan ./iperf_plan.conf" || return 1
+    assert_contains "$RUN_OUT" "IPERF_MODE" || return 1
+    assert_contains "$RUN_OUT" "parallel, sequential-host, sequential-pair or rolling" || return 1
+    assert_not_contains "$RUN_OUT" "cmd_all" || return 1
+    [ ! -s "$FAKE_SSH_LOG" ] || { echo "run contacted a host" >&2; return 1; }
+}
+
+test_all_and_run_tests_refuse_a_bad_plan_mode() {
+    _plan_with_bad_mode
+    local c
+    for c in all run-tests; do
+        PATH="$FAKE_BIN:$PATH" run_orch_noenv "$c"
+        assert_ne 0 "$RUN_RC" "$c with mode=paralel should fail" || return 1
+        assert_contains "$RUN_OUT" "$c: unknown mode 'paralel'" || return 1
+    done
+    [ ! -s "$FAKE_SSH_LOG" ] || { echo "a host was contacted" >&2; return 1; }
+}
+
+test_gen_refuses_a_bad_plan_mode_and_a_given_mode_repairs_it() {
+    _plan_with_bad_mode
+    run_orch_noenv gen
+    assert_ne 0 "$RUN_RC" "gen should refuse mode=paralel" || return 1
+    assert_contains "$RUN_OUT" "gen: unknown mode 'paralel'" || return 1
+    assert_contains "$(cat iperf_plan.conf)" "mode=paralel" "the refused gen must not rewrite the plan" || return 1
+    IPERF_MODE=paralel run_orch --servers iperf_plan.conf --plan "$TEST_TMPDIR/new.conf" gen
+    assert_ne 0 "$RUN_RC" "gen should refuse IPERF_MODE=paralel" || return 1
+    [ ! -e "$TEST_TMPDIR/new.conf" ] || { echo "gen wrote a plan with a bad mode" >&2; return 1; }
+    run_orch_noenv gen parallel
+    assert_status 0 "$RUN_RC" "gen parallel should repair the plan: $RUN_OUT" || return 1
+    assert_contains "$(cat iperf_plan.conf)" "mode=parallel" || return 1
+    assert_not_contains "$(cat iperf_plan.conf)" "mode=paralel" || return 1
+}
+
+test_all_names_itself_for_an_unknown_argument() {
+    write_server_list h1 h2 >/dev/null
+    install_fake_ssh
+    PATH="$FAKE_BIN:$PATH" run_orch all foo
+    assert_ne 0 "$RUN_RC" "all foo should fail" || return 1
+    assert_contains "$RUN_OUT" "ERROR: all: unknown argument: foo" || return 1
+    assert_not_contains "$RUN_OUT" "cmd_all" || return 1
+}
+
 # ---- the verbs (function-level, via sourced stubs) -------------------------
 
 test_start_runs_servers_then_tests_in_order() {
@@ -487,6 +557,11 @@ run_test test_regen_keeps_comments_hosts_and_hand_added_keys
 run_test test_regen_with_servers_names_what_it_drops
 run_test test_regen_keeps_a_grids_blanked_cells_and_comments
 run_test test_gen_writes_the_optional_keys_only_when_set
+run_test test_start_with_a_bad_plan_mode_starts_no_daemon
+run_test test_run_with_a_bad_plan_mode_names_mode_not_cmd_all
+run_test test_all_and_run_tests_refuse_a_bad_plan_mode
+run_test test_gen_refuses_a_bad_plan_mode_and_a_given_mode_repairs_it
+run_test test_all_names_itself_for_an_unknown_argument
 run_test test_start_runs_servers_then_tests_in_order
 run_test test_start_mode_defaults_to_plan_mode
 run_test test_start_dies_when_daemons_fail_without_keep_going

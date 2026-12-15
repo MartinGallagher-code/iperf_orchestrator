@@ -290,6 +290,16 @@ leaves them out when they are only the built-in defaults (up to 2.13.2 it
 never wrote them, so re-running it lost them). Values cannot contain
 whitespace.
 
+A `mode=` (or `IPERF_MODE`) that is not one of the four modes is refused by
+`gen`, `start`, `run`, `all` and `run-tests` before they contact a host:
+`start: unknown mode 'paralel' from IPERF_MODE / mode= in the plan
+./iperf_plan.conf (expected parallel, sequential-host, sequential-pair or
+rolling)`. A mode given on the command line wins over the plan's, so
+`gen parallel` writes a plan with it repaired. (2.13.2 and earlier did not
+check it when the plan was read: `gen` copied it into the plan it wrote, `run`
+and `all` refused it as `cmd_all: unknown argument`, and `start` started every
+daemon before it stopped at the tests.)
+
 **When a plan is loaded.** Every command loads `./iperf_plan.conf` from the
 current directory whenever that file exists, unless `--plan FILE` or
 `$IPERF_PLAN` names another plan. Its settings then apply like flags you
@@ -343,7 +353,7 @@ IPERF_DURATION=60 ./iperf-orchestrator.sh all          # env var still works
 | Env var | Flag | Default | Purpose |
 |---|---|---|---|
 | `IPERF_PLAN` | `--plan` | `./iperf_plan.conf` when it exists | plan file written by `gen` |
-| `IPERF_MODE` | *(plan `mode=` key)* | `parallel` | default run mode when none is passed |
+| `IPERF_MODE` | *(plan `mode=` key)* | `parallel` | default run mode when none is passed; `gen`, `start`, `run`, `all` and `run-tests` refuse one that is not `parallel`, `sequential-host`, `sequential-pair` or `rolling` before contacting any host (exit 1). A mode on the command line wins, so `gen parallel` repairs a plan with a bad `mode=` |
 | `IPERF_SERVERS` | `--servers`, `-s` | plan hosts, else `<script-dir>/servers.txt` (`./servers.txt` for the installed command) | server list path |
 | `RESULTS_BASE` | `--output`, `-o` | plan `output=`, else `<script-dir>/results` (`./results` for the installed command) | base directory for run subdirs |
 | `IPERF_RUN_ID` | `--run-id` | auto-timestamp on write; `latest` symlink on read | which run subdir to address: letters, digits, `.`, `_` and `-` (see **Values that are refused**) |
