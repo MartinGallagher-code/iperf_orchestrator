@@ -20,9 +20,15 @@ prep_workflow() {
     : > "$FAKE_SSH_LOG"
 }
 
-# Match only the run_iperf_<host>_<run-id>.sh dispatch lines.
+# Match only the run_iperf_<host>_<run-id>.sh dispatch lines of hosts that
+# send. Since IO-055 a sequential round also runs the script of each host
+# that only receives in it, as "<script> <start> '' receive", to sample its
+# CPU; receive_dispatch_count counts those.
 run_iperf_dispatch_count() {
-    grep -cE "run_iperf_[^[:space:]]+\.sh'[[:space:]]+[0-9]+" "$FAKE_SSH_LOG"
+    grep -E "run_iperf_[^[:space:]]+\.sh'[[:space:]]+[0-9]+" "$FAKE_SSH_LOG" | grep -vc " '' receive\$"
+}
+receive_dispatch_count() {
+    grep -cE "run_iperf_[^[:space:]]+\.sh'[[:space:]]+[0-9]+ '' receive\$" "$FAKE_SSH_LOG"
 }
 
 run_with_fake_path() {
@@ -66,6 +72,8 @@ test_run_tests_sequential_host_mode() {
     local n
     n=$(run_iperf_dispatch_count)
     assert_eq "3" "$n" || return 1
+    # Each host's round: the other two receive, and are sampled (IO-055).
+    assert_eq "6" "$(receive_dispatch_count)" "receivers sampled in each round" || return 1
     if ! grep -qE "run_iperf_[^[:space:]]+\.sh' 0$" "$FAKE_SSH_LOG"; then
         echo "expected start_time=0 in sequential-host invocations" >&2
         cat "$FAKE_SSH_LOG" >&2
@@ -82,6 +90,7 @@ test_run_tests_sequential_pair_mode() {
     n=$(run_iperf_dispatch_count)
     # Full mesh: 4 hosts -> 4*3 = 12 directed edges, one per round.
     assert_eq "12" "$n" "4 hosts -> 12 directed edges" || return 1
+    assert_eq "12" "$(receive_dispatch_count)" "each round's receiver is sampled (IO-055)" || return 1
     if ! grep -qE "run_iperf_[^[:space:]]+\.sh' 0 '" "$FAKE_SSH_LOG"; then
         echo "expected SINGLE_TARGET arg in sequential-pair calls" >&2
         cat "$FAKE_SSH_LOG" >&2
@@ -111,7 +120,7 @@ test_run_tests_sequential_host_runs_in_order() {
     run_with_fake_path run-tests sequential-host >/dev/null
     local order
     order=$(grep -E "run_iperf_[^[:space:]]+\.sh'[[:space:]]+[0-9]+" "$FAKE_SSH_LOG" \
-            | awk -F'\t' '{print $2}')
+            | grep -v " '' receive\$" | awk -F'\t' '{print $2}')
     local expected="first
 second
 third"
@@ -285,12 +294,14 @@ test_single_server_runs_every_other_host_against_one_target() {
     # The target itself must not run a client against itself. Match only
     # dispatch lines (script + start_time): run-tests re-runs create- and
     # distribute-scripts, so every host's script is named in the log by
-    # the scp/chmod setup regardless of who ends up sending.
-    if grep -qE "run_iperf_c_[^[:space:]]+\.sh'[[:space:]]+[0-9]+" "$FAKE_SSH_LOG"; then
+    # the scp/chmod setup regardless of who ends up sending. Since IO-055
+    # it runs its script once, to receive: sampling its CPU, no client.
+    if grep -E "run_iperf_c_[^[:space:]]+\.sh'[[:space:]]+[0-9]+" "$FAKE_SSH_LOG" | grep -qv " '' receive\$"; then
         echo "the target should not run its own client script" >&2
         cat "$FAKE_SSH_LOG" >&2
         return 1
     fi
+    assert_eq "1" "$(receive_dispatch_count)" "the target runs its script once, to receive" || return 1
     # Every dispatch carries the single target as SINGLE_TARGET.
     local targeted
     targeted=$(grep -cE "run_iperf_[^[:space:]]+\.sh' [0-9]+ 'c'" "$FAKE_SSH_LOG")
@@ -344,6 +355,8 @@ sandbox_hosts() {
 
 # A sequential-pair host runs its script once per target. Every round's
 # CPU samples and session output are kept, not only the last (IO-054).
+# Since IO-055 it is sampled in the rounds it receives in too: h1 sends in
+# two rounds and receives in two.
 test_sequential_pair_keeps_every_rounds_cpu_samples_and_run_log() {
     sandbox_hosts h1 h2 h3
     run_with_fake_path --duration 1 run-tests sequential-pair
@@ -353,12 +366,55 @@ test_sequential_pair_keeps_every_rounds_cpu_samples_and_run_log() {
     local rd="$RESULTS_BASE/$IPERF_RUN_ID"
     local cpu="$rd/cpu_h1_$IPERF_RUN_ID.log" runlog="$rd/logs/run_h1.log"
     assert_file_exists "$cpu" || return 1
-    assert_eq 2 "$(grep -c ' all ' "$cpu")" "h1's CPU log: a sample from each round it sent in" || return 1
-    assert_contains "$(cat "$runlog")" "h1 -> h2" "h1's run log names its round to h2" || return 1
-    assert_contains "$(cat "$runlog")" "h1 -> h3" "h1's run log names its round to h3" || return 1
+    assert_eq 4 "$(grep -c ' all ' "$cpu")" "h1's CPU log: a sample from each of its four rounds" || return 1
+    assert_contains "$(cat "$runlog")" "h1 -> h2 ===" "h1's run log names its round to h2" || return 1
+    assert_contains "$(cat "$runlog")" "h1 -> h3 ===" "h1's run log names its round to h3" || return 1
+}
+
+# Each round samples the host receiving in it as well as its sender
+# (IO-055): on two hosts, each host's CPU log holds the round it sent in
+# and the round it received in, and its run log names both.
+test_sequential_pair_samples_the_receiving_host() {
+    sandbox_hosts h1 h2
+    run_with_fake_path --duration 1 run-tests sequential-pair
+    assert_status 0 "$RUN_RC" "sequential-pair: $RUN_OUT" || return 1
+    run_with_fake_path collect-results
+    assert_status 0 "$RUN_RC" "collect-results: $RUN_OUT" || return 1
+    local rd="$RESULTS_BASE/$IPERF_RUN_ID" h other
+    for h in h1 h2; do
+        other=h2; [ "$h" = h2 ] && other=h1
+        assert_eq 2 "$(grep -c ' all ' "$rd/cpu_${h}_$IPERF_RUN_ID.log")" \
+            "$h's CPU log: its sending round and its receiving round" || return 1
+        assert_eq 2 "$(grep -c "^# host=$h\$" "$rd/cpu_${h}_$IPERF_RUN_ID.log")" "$h: two sampling runs" || return 1
+        assert_contains "$(cat "$rd/logs/run_$h.log")" "$other -> $h (receiving: CPU samples only)" || return 1
+        # Receiving starts no client and leaves the status file to the
+        # host's own round: one START, one DONE.
+        assert_eq 1 "$(grep -c ' DONE$' "$rd/iperf_run_${h}_$IPERF_RUN_ID.status")" "$h's status file" || return 1
+    done
+    assert_eq 2 "$(wc -l < "$SANDBOX_ROOT/iperf_clients.log")" "one client per directed pair" || return 1
+}
+
+# With --single-server the target, which receives every test of the run,
+# is sampled for the round and has a row in cpu_summary.csv (IO-055).
+test_single_server_target_has_a_cpu_log() {
+    sandbox_hosts h1 h2 h3
+    run_with_fake_path --start-delay 0 --duration 1 --single-server h1 run-tests sequential-host
+    assert_status 0 "$RUN_RC" "single-server: $RUN_OUT" || return 1
+    run_with_fake_path collect-results
+    assert_status 0 "$RUN_RC" "collect-results: $RUN_OUT" || return 1
+    local rd="$RESULTS_BASE/$IPERF_RUN_ID"
+    assert_file_exists "$rd/cpu_h1_$IPERF_RUN_ID.log" "the target's CPU log" || return 1
+    run_with_fake_path parse-cpu
+    assert_status 0 "$RUN_RC" "parse-cpu: $RUN_OUT" || return 1
+    grep -q '^h1,mpstat,' "$rd/cpu_summary.csv" || {
+        echo "no row for the target h1 in cpu_summary.csv:" >&2; cat "$rd/cpu_summary.csv" >&2; return 1
+    }
+    assert_contains "$(cat "$rd/logs/run_h1.log")" "h2 h3 -> h1 (receiving: CPU samples only)" || return 1
 }
 
 run_test test_sequential_pair_keeps_every_rounds_cpu_samples_and_run_log
+run_test test_sequential_pair_samples_the_receiving_host
+run_test test_single_server_target_has_a_cpu_log
 
 run_test test_run_tests_parallel_default_mode
 run_test test_run_tests_parallel_uses_synchronized_start

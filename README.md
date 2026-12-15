@@ -607,7 +607,19 @@ mean) so you can confirm the fan-out before the run starts.
 ### CPU sampling
 Each host runs `mpstat -P ALL 1 N` in the background, started right before iperf and running for `DURATION + 4` seconds; the run script waits for it, so every round lasts at least that long. The fallback (`/proc/stat` deltas) kicks in if mpstat isn't installed; the parser detects which format it's reading.
 
-In `sequential-pair` a host's run script runs once for each of its targets, and each round adds its samples to the host's `cpu_<host>_<run-id>.log`, so the log holds every round (earlier versions kept only the last). `parse-cpu` takes its peaks and means over all of them; with the `/proc/stat` fallback it takes deltas within each round, never across the gap between two. Each round's session output is kept the same way, in `logs/run_<host>.log`, after a line naming the round.
+Which hosts are sampled, and when:
+
+| Mode | Sampled |
+|---|---|
+| `parallel` | every host, through the one round (each sends and receives in it) |
+| `sequential-host` | in each round, its sender and every host it sends to |
+| `sequential-host --single-server HOST` | every sender and `HOST`, through the one round |
+| `sequential-pair` | in each round, its sender and its target |
+| `rolling` | every host, through `--total-time` |
+
+A host that only receives in a round runs its run script as `<script> <start> '' receive`: it samples its CPU for the same `DURATION + 4` seconds as the sender and starts no client. That costs one more ssh session per receiver in each round (N-1 per round in `sequential-host`), and no round takes longer. Earlier versions sampled only the round's sender, so a receive-side fault (every receive interrupt landing on one core) never showed in the sequential modes, and a `--single-server` target had no CPU log at all.
+
+Each round adds its samples to the host's `cpu_<host>_<run-id>.log`, so in the sequential modes the log holds every round the host took part in, sending or receiving (in `sequential-pair` earlier versions kept only its last round). `parse-cpu` takes its peaks and means over all of them; with the `/proc/stat` fallback it takes deltas within each round, never across the gap between two. Each round's session output is kept the same way, in `logs/run_<host>.log`, after a line naming the round.
 
 The bar chart annotates each host's bar with peak CPU. Three patterns to watch for:
 
@@ -1171,7 +1183,7 @@ With one full-duplex test per pair, somebody had to be the client, and "lex-smal
 A subtle bug in early versions: `parallel` mode synchronized the *start* of each host but each host then ran its iperf3 calls in a serial `for` loop. So all hosts started at T+0, but A→B finished before A→C started. The whole point of parallel mode is to load the wire all at once; we were missing it. Fixed by backgrounding each `iperf` call with `&` and `wait`-ing for the whole batch on each host.
 
 ### CPU sampling has to run on every host, including the no-client one
-In a full mesh every host has client work, but a pair grid can leave a host with no outbound tests at all (a blank grid row). That host's CPU is still doing real work, terminating every inbound flow, so it still needs to be sampled. The run-script keeps the mpstat sampler running even when its target list is empty.
+In a full mesh every host has client work, but a pair grid can leave a host with no outbound tests at all (a blank grid row). That host's CPU is still doing real work, terminating every inbound flow, so it still needs to be sampled. The run-script keeps the mpstat sampler running even when its target list is empty. The sequential modes need the same for the hosts receiving in each round, which send nothing in it: their run scripts run as `receive`, sampling only (see **CPU sampling**).
 
 ### Synchronized barrier instead of locks/coordination
 The first design considered something like a GPIO-style "everyone signal ready" barrier. Vastly simpler: pick a future epoch timestamp, push it to every host, each host sleeps until then. No coordination, no failure modes around partial-readiness, no protocol to debug. Just a number.
@@ -1252,8 +1264,9 @@ results/
     logs/
       orchestrator.log             # everything the orchestrator did this run
       run_<host>.log               # stdout/stderr of each host's run-tests session
-                                   # (sequential-pair: every round, each after a
-                                   #  "=== <time> <host> -> <target> ===" line)
+                                   # (sequential modes: every round the host sent
+                                   #  or received in, each after a line naming it,
+                                   #  "=== <time> <senders> -> <receivers> ===")
       rolling_<host>.log           # rolling mode's per-host session instead
     iperf_test_<src>_to_<dst>_<run-id>.log    # raw iperf2 CSV with header
                                               # (_f<N> per flow with --host-flows > 1,

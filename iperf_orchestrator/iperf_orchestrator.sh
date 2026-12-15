@@ -2700,6 +2700,11 @@ set -u
 
 START_TIME="\${1:-0}"
 SINGLE_TARGET="\${2:-}"
+# A third argument "receive" runs no clients: this host only receives in
+# this round of a sequential mode, so the script only samples its CPU for
+# the round (IO-055) and leaves its status file to its own rounds.
+RECEIVE_ONLY=0
+[ "\${3:-}" = receive ] && RECEIVE_ONLY=1
 SOURCE="$(_dqin "$src")"
 RUN_ID="$(_dqin "$RUN_ID")"
 PORT=$IPERF_PORT
@@ -2754,7 +2759,7 @@ esac
 BIND_ARG=""
 BIND_IP=""
 BIND_IFACE=""
-if [ -n "\$BIND_RAW" ]; then
+if [ -n "\$BIND_RAW" ] && [ "\$RECEIVE_ONLY" = 0 ]; then
     command -v ip >/dev/null 2>&1 || {
         echo "ERROR: \$SOURCE: --bind needs the 'ip' command, which is not on this host" >&2
         exit 1
@@ -2783,7 +2788,10 @@ fi
 # single target is given we still want its resolved conn IP (if --bind
 # was set), so look it up in the parallel TARGETS / TARGET_CONN_IPS
 # arrays and fall back to the target itself when nothing matches.
-if [ -n "\$SINGLE_TARGET" ]; then
+if [ "\$RECEIVE_ONLY" = 1 ]; then
+    run_targets=()
+    run_conn_ips=()
+elif [ -n "\$SINGLE_TARGET" ]; then
     run_targets=( "\$SINGLE_TARGET" )
     _single_conn="\$SINGLE_TARGET"
     for ((_i=0; _i<\${#TARGETS[@]}; _i++)); do
@@ -2801,7 +2809,7 @@ fi
 
 STATUS_FILE="iperf_run_\${SOURCE_SAFE}_\${RUN_ID}.status"
 
-echo "\$(date '+%F %T') START \$SOURCE -> \${run_targets[*]}" >> "\$STATUS_FILE"
+[ "\$RECEIVE_ONLY" = 1 ] || echo "\$(date '+%F %T') START \$SOURCE -> \${run_targets[*]}" >> "\$STATUS_FILE"
 
 # Start CPU sampling. We want to capture the test window plus a small tail
 # so the "after" baseline is visible. mpstat with -P ALL gives per-core
@@ -2917,7 +2925,7 @@ if [ -n "\$cpu_pid" ]; then
     wait "\$cpu_pid" 2>/dev/null || true
 fi
 
-echo "\$(date '+%F %T') DONE" >> "\$STATUS_FILE"
+[ "\$RECEIVE_ONLY" = 1 ] || echo "\$(date '+%F %T') DONE" >> "\$STATUS_FILE"
 EOF
         chmod +x "$script" || die "create-scripts: could not make $script executable"
         vlog "  created $script (targets: ${#targets[@]})"
@@ -3383,29 +3391,55 @@ _run_all_to_one() {
 # the given start_time and (optional) single target. With no source list,
 # fan out to every host in the server list (this is what `parallel` mode
 # uses). With one source, run just it (sequential-host / sequential-pair).
+# A batch with named sources also runs the script of each host that only
+# receives in it -- the target, or each host a source sends to -- as
+# "receive": it samples that host's CPU for the round and starts no
+# client, so a receiving host's CPU is sampled as a sender's is (IO-055).
 _run_one_round() {
     local start_time="$1" target="$2"; shift 2
-    local sources=()
+    local sources=() receivers=() named=0 h s
     if [ "$#" -gt 0 ]; then
         sources=("$@")
+        named=1
+        if [ -n "$target" ]; then
+            receivers=("$target")
+        else
+            while IFS= read -r h; do
+                [ -n "$h" ] || continue
+                for s in "${sources[@]}"; do [ "$h" = "$s" ] && continue 2; done
+                for s in "${sources[@]}"; do
+                    pair_enabled "$s" "$h" && { receivers+=("$h"); break; }
+                done
+            done < <(read_servers)
+        fi
     else
-        local h
         while IFS= read -r h; do [ -n "$h" ] && sources+=("$h"); done < <(read_servers)
     fi
-    local pids=() src
+    local pids=() src r
+    # The receivers first, so their samplers are running when the
+    # senders' clients start.
+    for r in ${receivers[@]+"${receivers[@]}"}; do
+        local rsafe; rsafe=$(_sanitize_host "$r")
+        local rlog="$LOGS_DIR/run_${rsafe}.log"
+        printf '=== %s %s -> %s (receiving: CPU samples only) ===\n' "$(ts)" "${sources[*]}" "$r" >> "$rlog"
+        ssh_run "$r" "$(_remote_dir_guard "$r")$(_shq "$REMOTE_DIR/run_iperf_${rsafe}_${RUN_ID}.sh") $start_time '' receive" >> "$rlog" 2>&1 &
+        pids+=("$!")
+    done
     for src in "${sources[@]}"; do
         local safe; safe=$(_sanitize_host "$src")
         local hostlog="$LOGS_DIR/run_${safe}.log"
         local script="$REMOTE_DIR/run_iperf_${safe}_${RUN_ID}.sh"
         local arg=""
         [ -n "$target" ] && arg=" $(_shq "$target")"
-        # A round given a target (sequential-pair runs a host once per
-        # target; --single-server's one round has one too) adds its
-        # session to the host's run log under a line naming the round, so
-        # every round's output is kept (IO-054); cmd_run_tests starts the
-        # run logs empty.
-        if [ -n "$target" ]; then
-            printf '=== %s %s -> %s ===\n' "$(ts)" "$src" "$target" >> "$hostlog"
+        # A host takes part in several rounds of a sequential mode (one
+        # per target in sequential-pair, one per sender it receives from):
+        # each round adds its session to the host's run log under a line
+        # naming the round, so every round's output is kept (IO-054);
+        # cmd_run_tests starts the run logs empty.
+        if [ "$named" = 1 ]; then
+            local to="$target"
+            [ -n "$to" ] || to="${receivers[*]+"${receivers[*]}"}"
+            printf '=== %s %s -> %s ===\n' "$(ts)" "$src" "${to:-(no targets)}" >> "$hostlog"
         else
             : > "$hostlog"
         fi
