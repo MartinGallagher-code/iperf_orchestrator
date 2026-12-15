@@ -648,6 +648,11 @@ column (`test_start`, `filename`) got a stray `\r`; `make-pivot`,
 
 ### Pivot reading
 - **Rows = source**, **columns = target**, as in the heatmap.
+- The header's mode, duration, port and streams come from the run (its
+  `.run_mode` and the CSV), not from the settings in force. `Hosts:` is the
+  number of hosts in the grid: `make-pivot` draws every host the CSV names,
+  whatever server list is in force (`parse-csv` is the step that filters by
+  the list).
 - A cell is a rate: each test's Mb/s as iperf2 reported it, over that test's
   own duration. Tests on the same path that overlapped in time are added
   (the flows of `--host-flows`, which ran at once); tests at different times

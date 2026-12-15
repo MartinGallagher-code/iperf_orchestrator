@@ -26,8 +26,8 @@ MUTATIONS=$(cat <<'TABLE'
 --- "$PYTHON_BIN" - "$RESULTS_DIR" "$cpu_csv" "$active_list" "$list_label" "$RUN_ID" <<'PYEOF'\n{GUARD}\n
 +++ "$PYTHON_BIN" - "$RESULTS_DIR" "$cpu_csv" "$active_list" "$list_label" "$RUN_ID" <<'PYEOF'\n
 ### test_make_pivot_ignores_modules_in_cwd
---- "$meta_run_at" "$meta_mode" "$meta_n_hosts" <<'PYEOF'\n{GUARD}\n
-+++ "$meta_run_at" "$meta_mode" "$meta_n_hosts" <<'PYEOF'\n
+--- "$meta_run_at" "$meta_mode" <<'PYEOF'\n{GUARD}\nimport csv, sys\n
++++ "$meta_run_at" "$meta_mode" <<'PYEOF'\nimport csv, sys\n
 ### test_make_heatmap_ignores_modules_in_cwd
 --- "$meta_run_at" "$meta_mode" "$meta_duration" <<'PYEOF'\n{GUARD}\n
 +++ "$meta_run_at" "$meta_mode" "$meta_duration" <<'PYEOF'\n

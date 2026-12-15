@@ -308,6 +308,21 @@ EOF
     assert_not_contains "$(cat "$pivot")" "left out" || return 1
 }
 
+test_make_pivot_counts_the_hosts_in_its_grid() {
+    # IO-058: Hosts: is the number of hosts in the grid below it, not
+    # the length of the server list in force (or 0 without one).
+    prep_csv
+    local pivot="$RESULTS_BASE/$IPERF_RUN_ID/iperf_pivot.txt"
+    write_server_list a b >/dev/null
+    run_orch make-pivot >/dev/null 2>&1
+    grep -qE 'Hosts: 3$' "$pivot" || {
+        echo "a list of 2, a grid of 3: expected Hosts: 3" >&2; grep 'Hosts:' "$pivot" >&2; return 1; }
+    rm -f "$IPERF_SERVERS"
+    IPERF_SERVERS="" run_orch make-pivot >/dev/null 2>&1
+    grep -qE 'Hosts: 3$' "$pivot" || {
+        echo "no list, a grid of 3: expected Hosts: 3" >&2; grep 'Hosts:' "$pivot" >&2; return 1; }
+}
+
 test_make_pivot_shows_gbs_alongside_mbps() {
     # Both Per-host incoming bandwidth and Fleet aggregate should
     # show GB/s next to Mbps. Conversion is decimal: 8000 Mbps = 1 GB/s.
@@ -497,6 +512,7 @@ run_test test_make_pivot_parallel_header_comes_from_csv_not_env
 run_test test_make_pivot_duration_and_port_come_from_csv_not_env
 run_test test_make_pivot_leaves_out_sums_of_cells_measured_apart
 run_test test_make_pivot_keeps_the_single_server_targets_incoming_total
+run_test test_make_pivot_counts_the_hosts_in_its_grid
 run_test test_make_pivot_shows_gbs_alongside_mbps
 run_test test_make_pivot_source_bindings_section_when_bind_data_present
 run_test test_make_pivot_no_source_bindings_section_when_unused

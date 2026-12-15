@@ -4134,24 +4134,23 @@ cmd_make_pivot() {
     # Metadata captured for the header. Most fields reflect the run's
     # actual recorded values (mode, duration, port, parallel-streams)
     # so a `make-pivot` invocation that doesn't pass `--duration`/`-P`
-    # still describes the test that was actually run. n_hosts is taken
-    # from the active server list at pivot time, since make-pivot honors
-    # the current servers.txt for filtering.
-    local meta_run_at meta_mode meta_n_hosts
+    # still describes the test that was actually run. Hosts: is the
+    # number of hosts in the grid (every host the CSV names), counted in
+    # the Python below; make-pivot does not filter by the server list
+    # (parse-csv does), so the list's length can differ from the grid's.
+    local meta_run_at meta_mode
     meta_run_at="$(date '+%F %T %z')"
     meta_mode="(unknown)"
     [ -f "$RESULTS_DIR/.run_mode" ] && meta_mode=$(cat "$RESULTS_DIR/.run_mode")
-    meta_n_hosts=0
-    [ -n "$SERVER_LIST_FILE" ] && [ -f "$SERVER_LIST_FILE" ] && meta_n_hosts=$(read_servers | wc -l)
 
     "$PYTHON_BIN" - "$csv" "$pivot" \
-        "$meta_run_at" "$meta_mode" "$meta_n_hosts" <<'PYEOF'
+        "$meta_run_at" "$meta_mode" <<'PYEOF'
 import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]  # PY_NO_CWD (IO-010)
 import csv, sys
 from collections import Counter, defaultdict
 
 in_csv, out_txt = sys.argv[1], sys.argv[2]
-meta_run_at, meta_mode, meta_n_hosts = sys.argv[3], sys.argv[4], sys.argv[5]
+meta_run_at, meta_mode = sys.argv[3], sys.argv[4]
 
 # duration / port / parallel come from the run's own data so they reflect
 # what actually executed, not whatever this make-pivot invocation's env
@@ -4315,7 +4314,7 @@ with open(out_txt, "w") as f:
     f.write(f"{title}\n")
     f.write(f"Run at:   {meta_run_at}\n")
     f.write(f"Mode:     {meta_mode}    Duration: {meta_duration}s    "
-            f"Port: {meta_port}    Parallel: {meta_parallel}    Hosts: {meta_n_hosts}\n")
+            f"Port: {meta_port}    Parallel: {meta_parallel}    Hosts: {len(all_hosts)}\n")
     f.write(f"Rows = source (sender), Columns = target (receiver)\n")
     f.write(f"Each cell = each test's rate in Mb/s as iperf2 reported it (over the "
             f"test's own\n  duration). Tests on the same path that overlapped in "
