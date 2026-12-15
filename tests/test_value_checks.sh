@@ -185,6 +185,44 @@ test_ordinary_values_are_still_accepted() {
     assert_not_contains "$RUN_OUT" "refused" "$RUN_OUT" || return 1
 }
 
+# A number from the plan that is not one, or is out of range, names the
+# plan's key and the plan as well as the flag and the variable
+# (shared_tools IO-022); 2.13.2 named only the flag and the variable.
+test_a_number_from_the_plan_names_the_plan_key() {
+    two_hosts
+    printf '# streams=four\nh1\nh2\n' > "$TEST_TMPDIR/plan.conf"
+    orch --plan "$TEST_TMPDIR/plan.conf" hints
+    assert_status 2 "$RUN_RC" "$RUN_OUT" || return 1
+    assert_contains "$RUN_OUT" "IPERF_STREAMS / --streams / streams= in the plan $TEST_TMPDIR/plan.conf must be a non-negative integer (got 'four')" || return 1
+    printf '# port=70000\nh1\nh2\n' > "$TEST_TMPDIR/plan.conf"
+    orch --plan "$TEST_TMPDIR/plan.conf" hints
+    assert_status 2 "$RUN_RC" "$RUN_OUT" || return 1
+    assert_contains "$RUN_OUT" "IPERF_PORT / --port / port= in the plan $TEST_TMPDIR/plan.conf must be <= 65535 (got 70000)" || return 1
+    local kv
+    for kv in port=x duration=10s host_flows=0 total_time=-1 ssh_jobs=many start_delay=1.5; do
+        printf '# %s\nh1\nh2\n' "$kv" > "$TEST_TMPDIR/plan.conf"
+        orch --plan "$TEST_TMPDIR/plan.conf" hints
+        assert_status 2 "$RUN_RC" "$kv: $RUN_OUT" || return 1
+        assert_contains "$RUN_OUT" "${kv%%=*}= in the plan $TEST_TMPDIR/plan.conf must be" "$kv" || return 1
+    done
+    no_host_contacted || return 1
+}
+
+# The same number from a flag or a variable is reported as before.
+test_a_number_from_a_flag_names_no_plan() {
+    two_hosts
+    orch --streams four hints
+    assert_status 2 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "iperf-orchestrator: IPERF_STREAMS / --streams must be a non-negative integer (got 'four')" || return 1
+    # Over a plan that sets it too: the flag's value is the one refused.
+    printf '# streams=2 port=5001\nh1\nh2\n' > "$TEST_TMPDIR/plan.conf"
+    orch --plan "$TEST_TMPDIR/plan.conf" --streams four hints
+    assert_contains "$RUN_OUT" "iperf-orchestrator: IPERF_STREAMS / --streams must be a non-negative integer (got 'four')" || return 1
+    IPERF_PORT=70000 orch --plan "$TEST_TMPDIR/plan.conf" hints
+    assert_status 2 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "iperf-orchestrator: IPERF_PORT / --port must be <= 65535 (got 70000)" || return 1
+}
+
 # help and version show what is set rather than refuse it.
 test_help_and_version_run_whatever_is_set() {
     local c
@@ -208,6 +246,8 @@ VALUE_TESTS=(
     test_status_checks_the_server_list_before_asking_hosts
     test_gen_refuses_to_write_a_plan_with_a_bad_host
     test_ordinary_values_are_still_accepted
+    test_a_number_from_the_plan_names_the_plan_key
+    test_a_number_from_a_flag_names_no_plan
     test_help_and_version_run_whatever_is_set
 )
 for t in "${VALUE_TESTS[@]}"; do

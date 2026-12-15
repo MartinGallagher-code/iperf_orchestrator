@@ -157,6 +157,11 @@ _load_plan_settings() {
     fi
 }
 
+# _cmt VALUE: for a '#' comment line, newlines become spaces (see the
+# quoting helpers further down). Defined here because the plan's messages
+# use it before those are read.
+_cmt()  { local s="${1//$'\n'/ }"; printf '%s' "${s//$'\r'/ }"; }
+
 # _plan_name: the plan as the user would type it (./iperf_plan.conf for the
 # one picked up from the current directory).
 _plan_name() {
@@ -172,6 +177,15 @@ _plan_name() {
 _plan_gave() {
     local g="_PLAN_GAVE_$1"
     [ -n "${!g+x}" ] && [ "${!1-}" = "${!g}" ]
+}
+
+# _plan_src VAR KEY: " / KEY= in the plan ./iperf_plan.conf" when VAR
+# still holds the plan's value, else nothing: for a message that refuses
+# VAR's value, so it names the plan when that is where the value came from
+# (shared_tools IO-022).
+_plan_src() {
+    _plan_gave "$1" || return 0
+    printf ' / %s= in the plan %s' "$2" "$(_plan_name)"
 }
 
 # _plan_origin: for a destructive command's message, which of REMOTE_DIR,
@@ -461,15 +475,16 @@ _validate_uint() {
     esac
     [ "$val" -ge "$min" ] || _flag_die "$name must be >= $min (got $val)"
 }
-_validate_uint "IPERF_SSH_JOBS / --ssh-jobs"           "$IPERF_SSH_JOBS"     1
-_validate_uint "IPERF_PORT / --port"           "$IPERF_PORT"     1
-_validate_uint "IPERF_DURATION / --duration"   "$IPERF_DURATION" 1
-_validate_uint "IPERF_STREAMS / --streams"   "$IPERF_STREAMS" 1
-_validate_uint "START_DELAY / --start-delay"   "$START_DELAY"    0
-_validate_uint "IPERF_TOTAL_TIME / --total-time" "$IPERF_TOTAL_TIME" 1
+# A number from the plan is refused naming the plan's key and file too.
+_validate_uint "IPERF_SSH_JOBS / --ssh-jobs$(_plan_src IPERF_SSH_JOBS ssh_jobs)"           "$IPERF_SSH_JOBS"     1
+_validate_uint "IPERF_PORT / --port$(_plan_src IPERF_PORT port)"           "$IPERF_PORT"     1
+_validate_uint "IPERF_DURATION / --duration$(_plan_src IPERF_DURATION duration)"   "$IPERF_DURATION" 1
+_validate_uint "IPERF_STREAMS / --streams$(_plan_src IPERF_STREAMS streams)"   "$IPERF_STREAMS" 1
+_validate_uint "START_DELAY / --start-delay$(_plan_src START_DELAY start_delay)"   "$START_DELAY"    0
+_validate_uint "IPERF_TOTAL_TIME / --total-time$(_plan_src IPERF_TOTAL_TIME total_time)" "$IPERF_TOTAL_TIME" 1
 # Empty stays empty (auto: duration + 30); 0 explicitly disables the cap.
 [ -z "$IPERF_TEST_TIMEOUT" ] || _validate_uint "IPERF_TEST_TIMEOUT / --test-timeout" "$IPERF_TEST_TIMEOUT" 0
-_validate_uint "IPERF_HOST_FLOWS / --host-flows"           "$IPERF_HOST_FLOWS"      1
+_validate_uint "IPERF_HOST_FLOWS / --host-flows$(_plan_src IPERF_HOST_FLOWS host_flows)"           "$IPERF_HOST_FLOWS"      1
 _validate_uint "IPERF_VERBOSITY"               "$IPERF_VERBOSITY" 0
 [ "$IPERF_VERBOSITY" -le 2 ] || _flag_die "IPERF_VERBOSITY must be 0, 1, or 2 (got $IPERF_VERBOSITY)"
 # Sanity-warn (don't die) on suspicious --ssh-jobs values. Past ~256 you're
@@ -477,7 +492,7 @@ _validate_uint "IPERF_VERBOSITY"               "$IPERF_VERBOSITY" 0
 if [ "$IPERF_SSH_JOBS" -gt 256 ]; then
     echo "iperf-orchestrator: WARN: --ssh-jobs=$IPERF_SSH_JOBS is unusually high; ssh fan-out may exhaust file descriptors" >&2
 fi
-[ "$IPERF_PORT" -le 65535 ] || _flag_die "IPERF_PORT / --port must be <= 65535 (got $IPERF_PORT)"
+[ "$IPERF_PORT" -le 65535 ] || _flag_die "IPERF_PORT / --port$(_plan_src IPERF_PORT port) must be <= 65535 (got $IPERF_PORT)"
 
 #------------------------------------------------------------------------------
 # Values that can never be valid (shared_tools IO-002)
@@ -647,7 +662,7 @@ _bare() {
         *) printf '%s' "$1" ;;
     esac
 }
-_cmt()  { local s="${1//$'\n'/ }"; printf '%s' "${s//$'\r'/ }"; }
+# _cmt is defined with the plan helpers at the top: the number checks need it.
 
 #------------------------------------------------------------------------------
 # The remote work dir guard (shared_tools IO-003).
