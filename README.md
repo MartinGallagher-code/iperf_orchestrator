@@ -1006,6 +1006,18 @@ line rate is itself a request for the overlay, so `process --overlay-out x.tsv`
 needs no separate `--overlay`. The environment variables only configure the
 export: to have `process` write it, set `IPERF_OVERLAY=1` as well.
 
+The values are checked when any command starts, with the other settings, from
+the flag or the variable: `--overlay-window` must be a whole number (0 or
+more), `--overlay-line-rate` a whole number of 1 or more, `--overlay-format`
+`tsv` or `ndjson`, and `--overlay-run` must hold no whitespace or `"` (spaces at
+its ends are dropped). A bad one stops every command but `help` and `version`
+with exit status 2, before any host is contacted. A `--overlay-map` that names
+no file is refused at the same point when an overlay was asked for
+(`export-overlay`, `--overlay` or `IPERF_OVERLAY=1`). (2.13.2 and earlier
+checked them only when `export-overlay` ran, which in a `run` or `all` is
+after every test, and `--overlay-window` not at all: a value that was not a
+whole number ended in a Python traceback.)
+
 | Flag | Env var | Default | Purpose |
 |---|---|---|---|
 | `--overlay` | `IPERF_OVERLAY` | `0` | also write the overlay during `process` (and so `summarize`, `run`, `all`) |
@@ -1104,6 +1116,7 @@ Since 2.11.0 a value that can never be a run id, a path, a user name, an iperf v
 | iperf values | `--bandwidth`, `--length`, `--window`, `--mss`, their `IPERF_*` variables and plan keys | letters, digits, `.`, `,`, `:`, `+` and `-`, in words separated by spaces (split into words, as always) |
 | host | server-list and plan host lines, `--single-server` | letters, digits, `.`, `_`, `:`, `%` and `-`; an IPv6 address may be in one pair of `[ ]` (`[fe80::1%eth0]`) |
 | on/off setting | `IPERF_NO_NAGLE` and plan `no_nagle=`, `IPERF_DRY_RUN`, `IPERF_ALLOW_SHARED_REMOTE_DIR`, `IPERF_OVERLAY`, `IPERF_OVERLAY_APPEND`, `IPERF_OVERLAY_REDUCE`, `IPERF_OVERLAY_META` | `0` or `1` (empty is the default). Up to 2.13.2 anything else, `yes`, `true` and `on` included, was silently off: `no_nagle=yes` ran without `-N`, and `IPERF_DRY_RUN=true` ran for real |
+| overlay values | `--overlay-window`, `--overlay-line-rate`, `--overlay-format`, `--overlay-run`, `--overlay-map` and their `IPERF_OVERLAY_*` variables | a whole number (0 or more) for the window, 1 or more for the line rate; `tsv` or `ndjson`; a run label with no whitespace or `"`; a map file that exists, when an overlay is asked for (see **Export options**) |
 
 A refused setting stops the command with exit status 2 and names the value and every place it can be set. So does a number that is not one or is out of range (`--port`, `--duration`, `--streams`, `--host-flows`, `--total-time`, `--ssh-jobs`, `--start-delay`); when it came from the plan, the message names the plan's key and the plan file too: `IPERF_STREAMS / --streams / streams= in the plan ./iperf_plan.conf must be a non-negative integer (got 'four')` (up to 2.13.2 it named only the flag and the variable). A refused host stops every command that contacts hosts (`status` included) with exit status 1 and lists every entry it refused; `gen` writes no plan from such a list. `--bind` and `--server-bind` are patterns matched against `ip addr` output, not values, and are not checked. `help` and `version` still run whatever is set.
 

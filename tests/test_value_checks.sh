@@ -183,6 +183,52 @@ test_ordinary_values_are_still_accepted() {
     TMPDIR="$TEST_TMPDIR" orch --bandwidth 1m,2m --ssh-user svc-iperf_2 --single-server '[2001:db8::2]' \
         --start-delay 0 --duration 1 --dry-run run-tests sequential-host
     assert_not_contains "$RUN_OUT" "refused" "$RUN_OUT" || return 1
+    # Overlay values an export takes (IO-037).
+    : > "$TEST_TMPDIR/map.txt"
+    orch --overlay-window 600 --overlay-line-rate 25000 --overlay-format ndjson \
+        --overlay-run ' nightly-2.v1 ' --overlay-map "$TEST_TMPDIR/map.txt" hints
+    assert_status 0 "$RUN_RC" "overlay values: $RUN_OUT" || return 1
+    orch --overlay-window 0 --overlay-format tsv hints
+    assert_status 0 "$RUN_RC" "overlay values: $RUN_OUT" || return 1
+}
+
+# The --overlay-* values are checked with the others at startup (IO-037).
+# 2.13.2 checked them only when export-overlay ran -- in a run, after every
+# test -- and --overlay-window not at all: 'abc' ended in a Python traceback.
+test_overlay_values_are_refused_at_startup() {
+    two_hosts
+    local args
+    for args in "--overlay-window abc|IPERF_OVERLAY_WINDOW / --overlay-window must be a non-negative integer (got 'abc')" \
+                "--overlay-line-rate 0|IPERF_OVERLAY_LINE_RATE / --overlay-line-rate must be >= 1 (got 0)" \
+                "--overlay-format csv|--overlay-format / IPERF_OVERLAY_FORMAT: 'csv' is refused: expected 'tsv' or 'ndjson'" \
+                "--overlay-run a b|--overlay-run / IPERF_OVERLAY_RUN: 'a b' is refused" \
+                "--overlay-run a\"b|--overlay-run / IPERF_OVERLAY_RUN: 'a\"b' is refused" \
+                "--overlay-map $TEST_TMPDIR/no-such-map|--overlay-map / IPERF_OVERLAY_MAP: no such file: '$TEST_TMPDIR/no-such-map'"; do
+        : > "$FAKE_SSH_LOG"
+        orch "${args%% *}" "$(a=${args#* }; printf '%s' "${a%%|*}")" hints
+        assert_status 2 "$RUN_RC" "${args%%|*}: $RUN_OUT" || return 1
+        assert_contains "$RUN_OUT" "${args#*|}" || return 1
+        assert_not_contains "$RUN_OUT" "Traceback" || return 1
+        no_host_contacted || return 1
+    done
+    # From the environment too.
+    IPERF_OVERLAY_WINDOW=abc orch hints
+    assert_status 2 "$RUN_RC" "IPERF_OVERLAY_WINDOW=abc" || return 1
+    # A map is needed only when an overlay was asked for.
+    IPERF_OVERLAY_MAP="$TEST_TMPDIR/no-such-map" orch hints
+    assert_status 0 "$RUN_RC" "no overlay asked for: $RUN_OUT" || return 1
+    IPERF_OVERLAY_MAP="$TEST_TMPDIR/no-such-map" orch export-overlay
+    assert_status 2 "$RUN_RC" "export-overlay with a missing map: $RUN_OUT" || return 1
+}
+
+# A run with a bad overlay value stops before it starts, not after the round.
+test_a_run_with_a_bad_overlay_value_contacts_no_host() {
+    two_hosts
+    orch --start-delay 0 --duration 1 run --overlay-window abc
+    assert_status 2 "$RUN_RC" "run --overlay-window abc: $RUN_OUT" || return 1
+    assert_contains "$RUN_OUT" "--overlay-window must be a non-negative integer (got 'abc')" || return 1
+    assert_not_contains "$RUN_OUT" "Traceback" || return 1
+    no_host_contacted || return 1
 }
 
 # A number from the plan that is not one, or is out of range, names the
@@ -291,6 +337,8 @@ VALUE_TESTS=(
     test_host_outside_the_set_is_refused
     test_status_checks_the_server_list_before_asking_hosts
     test_gen_refuses_to_write_a_plan_with_a_bad_host
+    test_overlay_values_are_refused_at_startup
+    test_a_run_with_a_bad_overlay_value_contacts_no_host
     test_ordinary_values_are_still_accepted
     test_a_number_from_the_plan_names_the_plan_key
     test_a_number_from_a_flag_names_no_plan

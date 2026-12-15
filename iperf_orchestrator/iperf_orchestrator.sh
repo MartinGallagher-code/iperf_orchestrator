@@ -715,6 +715,40 @@ _validate_values() {
     return 0
 }
 
+# _validate_overlay CMD: the --overlay-* values, checked with the others at
+# startup (IO-037), with exit 2 and before any host is contacted. Until then
+# export-overlay checked them itself, some after logging where it was
+# writing and --overlay-window not at all (a Python traceback), and in a run
+# that was the end of the round: the error came after every test had run.
+_validate_overlay() {
+    local LC_ALL=C run
+    [ -z "$IPERF_OVERLAY_WINDOW" ] \
+        || _validate_uint "IPERF_OVERLAY_WINDOW / --overlay-window" "$IPERF_OVERLAY_WINDOW" 0
+    [ -z "$IPERF_OVERLAY_LINE_RATE" ] \
+        || _validate_uint "IPERF_OVERLAY_LINE_RATE / --overlay-line-rate" "$IPERF_OVERLAY_LINE_RATE" 1
+    # Empty: the format follows --overlay-out's extension, always one of these.
+    case "$IPERF_OVERLAY_FORMAT" in
+        ''|tsv|ndjson) ;;
+        *) _value_refused "--overlay-format / IPERF_OVERLAY_FORMAT" "$IPERF_OVERLAY_FORMAT" \
+               "expected 'tsv' or 'ndjson'" ;;
+    esac
+    # The run= label goes onto every sample line, so what the export refuses
+    # is refused here: whitespace or '"' once the ends are trimmed.
+    run="${IPERF_OVERLAY_RUN#"${IPERF_OVERLAY_RUN%%[![:space:]]*}"}"
+    run="${run%"${run##*[![:space:]]}"}"
+    case "$run" in
+        *[[:blank:]$'\r\n'\"]*)
+            _value_refused "--overlay-run / IPERF_OVERLAY_RUN" "$IPERF_OVERLAY_RUN" \
+                "the label is written onto every sample line, so it can hold no whitespace or '\"'" ;;
+    esac
+    # A map naming no file, when an overlay was asked for.
+    if [ -n "$IPERF_OVERLAY_MAP" ] && [ ! -f "$IPERF_OVERLAY_MAP" ] \
+       && { [ "$IPERF_OVERLAY" = "1" ] || [ "${1:-}" = "export-overlay" ]; }; then
+        _flag_die "--overlay-map / IPERF_OVERLAY_MAP: no such file: $(_shown "$IPERF_OVERLAY_MAP"). Nothing was run and no host was contacted."
+    fi
+    return 0
+}
+
 # Split-NIC fleets: if --bind is set but --server-bind is not, mirror
 # --bind to the server side so the daemon only accepts on the data-plane
 # NIC. Otherwise a misrouted client connection would land on a daemon
@@ -1985,7 +2019,7 @@ EOF
     # help-advanced shows each setting as it stands, a refused one too, and
     # says what every other command would refuse at startup (IO-034).
     local refused
-    if ! refused=$( { _validate_numbers; _validate_values; } 2>&1 >/dev/null ); then
+    if ! refused=$( { _validate_numbers; _validate_values; _validate_overlay; } 2>&1 >/dev/null ); then
         refused="${refused##*$'\n'}"
         refused="${refused#iperf-orchestrator: }"
         refused="${refused% Nothing was run and no host was contacted.}"
@@ -6768,6 +6802,10 @@ fi
 case "$cmd" in
     ""|help|-h|--help|help-advanced|--help-advanced|version|--version) ;;
     *) _validate_values ;;
+esac
+case "$cmd" in
+    ""|help|-h|--help|help-advanced|--help-advanced|version|--version) ;;
+    *) _validate_overlay "$cmd" ;;
 esac
 
 # A command that takes no arguments refuses any it is given (IO-035), before
