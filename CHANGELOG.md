@@ -4,6 +4,156 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.0] - 2026-12-15
+
+The pivot, the heatmap, `results-summary` and `hints`, fixed (shared_tools
+tickets IO-047, IO-050, IO-051, IO-052, IO-053, IO-056, IO-057, IO-058,
+IO-060, IO-063 and IO-072, found while writing the book on
+iperf-orchestrator). **These change what worked before**, as a major
+version would; they come as 3.2.0 because 3.0.0, the first major version
+of this series, has not been published: `process` exits 1 where it exited
+0 when its Python cannot import numpy or matplotlib, and `make-heatmap`
+exits 1 there, not 2; and a script that reads the pivot's "full-mesh"
+title, its incoming totals in a sequential or rolling run, or
+`results-summary`'s count of measured directions on a `--host-flows` or
+rolling run sees other text or numbers. Also: untested cells have a mark
+of their own, the pivot's header and totals say what was computed,
+`results-summary` counts paths as the pivot does and its hints work on
+small runs and on one saturated CPU, and run-time estimates count the CPU
+sampler's tail.
+
+### Changed
+
+- **`make-heatmap` exits 1, not 2, when numpy or matplotlib is missing**
+  (IO-060), with the same `Missing Python package` message and no PNG: 2 is
+  the status of a setting refused at startup, and the command line was
+  fine. `process`, which ends with `make-heatmap`, now exits 1 in that case
+  too; it exited 0 before (unless `--overlay` was on), because its last
+  statement was the `if` around `export-overlay`. It returns
+  `make-heatmap`'s and `export-overlay`'s failures, nothing else yet.
+  README's "Exit status" says so.
+- **The pivot leaves out sums of cells measured at different times**
+  (IO-063). Under the grid it added each column up as "Per-host incoming
+  bandwidth (total Mbps received)" and every cell as "Fleet aggregate
+  bandwidth", whatever the mode, so a `sequential-pair` run reported a host
+  receiving about four times what its NIC carries. In `sequential-host`,
+  `sequential-pair` and `rolling` both sections are now left out, with a
+  line saying why. `parallel`, a run with no recorded mode, and a
+  `--single-server` run (recorded as `sequential-host`, but with one target
+  column, measured at once) keep them. README ("Pivot reading") says so.
+- **`results-summary` counts and ranks paths, as the pivot does, not CSV
+  rows** (IO-051). With `--host-flows 2` each path has two rows, so a
+  56-path mesh reported 110 "measured directions", centiles of single flows
+  (half the pivot's cells) and could list a path twice in "Slowest 5"; a
+  `rolling` run counted every probe. It now works out one value per
+  directed path by `make-pivot`'s rule (overlapping tests added, tests at
+  different times averaged, with the same code), and its count, centiles,
+  mean, "Slowest 5" and hints are over those paths. A path with rows but no
+  number counts once as errored/missing, like its one `-(N)` pivot cell; a
+  row that names no host still counts once, and the hint says where those
+  came from. Runs with one row per path are unchanged.
+
+### Fixed
+
+- **Untested pivot and heatmap cells are told apart from the diagonal**
+  (IO-047). The pivot printed `-` on the diagonal and in any cell the CSV
+  had no row for (a direction a pair grid blanks, a `--single-server` run,
+  a short `rolling` run, a log that never came back), and its legend
+  explained only the diagonal. Such a cell now reads `n/t` (not tested),
+  and the legend names all three marks: `-`, `n/t` and `-(N)`. The heatmap
+  draws the diagonal light grey, untested cells white and cells with no
+  number (`-(N)`) dark grey, with a key above the grid, and labels them
+  with the pivot's marks. Both titles say "full-mesh" only when every
+  directed pair of the table's hosts has a row, otherwise "partial mesh:
+  5 of 6 directions". The heatmap's title is also stored in the PNG's
+  metadata (`Title`). "Not planned" and "planned, but no log came back" are
+  not told apart: both are `n/t`. README ("Pivot reading", "Heatmap
+  reading") says so.
+- **The pivot header states the rule `make-pivot` applies** (IO-050). It
+  said each cell was "total bytes (source -> target) * 8 / run wall-time",
+  and with more than one row per cell its last line said "(cells reflect
+  mean of N samples)", wrong for `--host-flows`, whose flows are added. It
+  now says each cell is each test's rate in Mb/s as iperf2 reported it,
+  tests on the same path that overlapped in time are added, and tests at
+  different times are averaged; the samples line counts the rows behind
+  each cell and refers to the header for how they were combined. The cells
+  do not change.
+- **The pivot's `Hosts:` counts the hosts in its grid** (IO-058), not the
+  server list in force (or 0 without one): `make-pivot` draws every host
+  the CSV names, and `parse-csv` is the step that filters by the list.
+- **The What next hints work on runs of one or two directions** (IO-052).
+  With two directions the nearest-rank median is the slower one, so the
+  slowest-path hint could never fire on a one-pair run, the very run it
+  recommends; with fewer than three directions the slowest is now compared
+  with the fastest. The uniform hint ("the fabric is clean") needs at least
+  two measured directions and none without a measurement. Runs of three or
+  more directions with no failures get the same hints as before.
+- **`results-summary` flags a host with one saturated CPU** (IO-053). Its
+  CPU hint read only `peak_total_pct` (85% or more), so a host whose
+  receive interrupts all land on one CPU (that CPU near 100%, the host
+  near 20%) was never named. A host whose `peak_softirq_pct` is 85% or more
+  (named with its CPU, `peak_softirq_cpu`) or whose `peak_idle_floor_pct` is
+  15% or less now gets a hint of its own, worded "may be", like the
+  whole-host one, which is unchanged. A `/proc/stat` host, which has no
+  per-core columns, is judged on the whole host only.
+- **The heatmap title's duration comes from the run's CSV** (IO-056), the
+  `duration_s` most rows have, as in the pivot's header, not from the
+  `--duration` in force when the picture is drawn; `duration=?` when no row
+  has one.
+- **`hints` counts the CPU sampler's 4 seconds in every round** (IO-072).
+  Every run script samples the CPU for `--duration` + 4 seconds and waits
+  for it, so a round lasts at least that long: 8 hosts in
+  `sequential-pair` take at least 13m4s, not the 9m20s `hints` gave. It now
+  counts a round as `--duration` + 4 s (plus `--start-delay` for
+  `parallel`), shows the round length, and says the figures leave out SSH
+  time. The 4 seconds are one value, `CPU_SAMPLE_TAIL`, which the run
+  script and `hints` share. README's mode table gives the same sums for 100
+  hosts (`parallel` ~44 s, `sequential-host` ~23 min, `sequential-pair`
+  ~38 h 30 min).
+- **README on the heatmap's labels and `cpu_summary.csv`'s host column**
+  (IO-057). The auto-degradation table now gives the axis-label sizes the
+  script uses (10 pt to 30 hosts, 8 pt from 31 to 60, 6 pt above); the
+  limitations entry says the cells lose their numbers above 30 hosts, not
+  ~60; and `host` comes from the log's `# host=` line, from the file name
+  only for a log without one. The script is unchanged.
+
+### Tests
+
+- `tests/test_pivot_rendering.sh` (IO-047): hosts a, b and c with no row
+  for c -> a print `n/t` there, a legend naming `n/t` and a "partial mesh:
+  5 of 6 directions" title; with every pair the title says "full-mesh".
+  `test_pivot_missing_data_renders_as_dash`, which counted dashes in an
+  untested row, is now `test_pivot_missing_data_renders_as_not_tested`.
+- `tests/test_make_pivot_and_heatmap.sh`: the heatmap's title, read from
+  the PNG, says "partial mesh" for that CSV (IO-047) and `duration=10s`
+  when drawn with `--duration 60`, `duration=?` with no duration (IO-056);
+  two flows at once are added under a header without "run wall-time" or
+  "mean of N samples" (IO-050); `sequential-pair`, `sequential-host` and
+  `rolling` leave out the incoming totals and fleet aggregate, `parallel`
+  keeps them, and an all-to-one run keeps its target's total (IO-063);
+  `Hosts: 3` with a list of two and with none (IO-058); `make-heatmap` and
+  `process` with a Python started with `-S` exit 1 with the message and no
+  PNG (IO-060).
+- `tests/test_results_summary.sh` (IO-051): two flows at once per path
+  give 2 measured directions, 1 errored/missing and a min of 200; three
+  probes an hour apart give one direction at their mean; a row naming no
+  host still counts; the pivot's, heatmap's and summary's copies of the
+  cell rule are the same code.
+- `tests/test_status_progress_and_hints.sh`: a pair at 4885 and 13966
+  names the slower (IO-052); a pair with one failed direction is not
+  called clean (IO-052); one CPU at 97.77% softirq is named with its CPU,
+  and a 40% `/proc/stat` host gets no CPU hint (IO-053).
+- `tests/test_plan_and_verbs.sh` (IO-072): four hosts give 12 rounds of
+  14 s (2m48s) and a 44 s parallel round, and the run script's sampler
+  uses the same value.
+- `tests/test_docs_sources.sh` (IO-057): README's heatmap table and
+  limitations entry name the host counts in the script's `annotate_cells`
+  and `heat_fontsize`.
+- `tests/test_no_cwd_imports_mutations.sh`: the IO-010 mutations for
+  `make-pivot` and `make-heatmap` anchor on their heredocs' new argument
+  lines, which no longer pass the host count (IO-058) or the duration
+  (IO-056).
+
 ## [3.1.0] - 2026-12-15
 
 The host checks, `--verbose` and `--dry-run`, fixed (shared_tools
