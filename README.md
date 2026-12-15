@@ -595,13 +595,13 @@ http://localhost:8000/?layout=floor.dc&results=iperf_overlay.tsv
 | `iperf_achieved` | direction | throughput as a % of what `-b` asked iperf2 to send: the rate read by iperf2's own suffix rule (`1000M` is 1048.576 Mb/s) times the test's streams |
 | `iperf_rel_median` | direction | that direction against the run's own median, in % |
 | `iperf_asymmetry` | pair | the gap between a pair's two directions, in % of the faster one |
-| `iperf_status` | direction | `OK`, `FAIL` (with the status, error text and log to open), or `NO-DATA` |
+| `iperf_status` | direction | `OK`, or `FAIL` (with the status, error text and log to open) |
 | `iperf_fail_kind` | direction | the failures only, coloured by why (`NO_SUMMARY`, `DIRECTION_MISSING`, …) |
 | `iperf_ok_pct` | host | how much of that host's mesh actually measured |
 | `iperf_peers` | host | how many distinct peers it exchanged data with |
 | `iperf_coverage` | host | those peers as a % of the ones it was *planned* to reach |
 | `iperf_tests` | host | how many directed tests it took part in |
-| `iperf_state` | host | the roll call: `TESTED`, or `NO-DATA` for a host that never answered |
+| `iperf_state` | host | the roll call: `TESTED`, or `NO-DATA` for a host that never answered (it sent no test and none sent to it measured) |
 | `iperf_cpu_peak`, `_mean`, `_softirq`, `_sys`, `_user`, `_idle_floor` | host | from `cpu_summary.csv` |
 | `iperf_bind_iface` | direction | which NIC the traffic rode, when `--bind` was used |
 
@@ -670,12 +670,19 @@ skipped, not zeroed.
 
 ### Two blind spots this closes
 
-**A host that never reported.** If a host in the server list produced no rows
-at all — SSH refused, iperf2 missing, box down — it has nothing to paint, and
-an element with no data on a floor plan reads as "not part of this test". That
-is the one reading that is certainly wrong. Those hosts are exported as
-`iperf_status=NO-DATA` with 0% coverage, so they sit on the same overlay as
-every other broken host instead of disappearing.
+**A host that never reported.** A host that never answered — SSH refused,
+iperf2 missing, no daemon, box down — has nothing of its own to paint, and an
+element with no data on a floor plan reads as "not part of this test". That is
+the one reading that is certainly wrong. In a mesh such a host still has rows,
+because every peer's failed test to it names it, but it sent no test and
+nothing sent to it measured; a host in the server list may also produce no
+rows at all. Either way it is exported as `iperf_state=NO-DATA`, with
+`iperf_ok_pct` at 0 and, with a server list, `iperf_coverage` at 0, so it sits
+on the same overlays as every other broken host instead of disappearing or
+reading `TESTED`, and stderr names it. A host that ran its own tests stays
+`TESTED`, even if every one of them failed. (`iperf_status` is per direction:
+the failed tests aimed at a silent host are credited to their senders, so it
+has no `iperf_status` sample of its own.)
 
 **A fabric that is uniformly slow.** `iperf_rel_median` compares each direction
 against the run's own median, which is exactly what you want when one link is

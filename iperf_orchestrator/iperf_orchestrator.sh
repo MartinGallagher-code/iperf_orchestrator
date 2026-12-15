@@ -1711,10 +1711,12 @@ ANALYSIS:
                                          iperf_coverage against the planned
                                          peers, iperf_tests per host
                              wiring      iperf_bind_iface, when --bind was used
-                           Hosts in the server list that produced no rows at
-                           all are exported as iperf_status=NO-DATA with 0%
-                           coverage, so a host that never answered is visible
-                           rather than simply absent.
+                           A host that never answered -- it sent no test and
+                           none sent to it measured, or it is in the server
+                           list and produced no rows at all -- is exported as
+                           iperf_state=NO-DATA with iperf_ok_pct and
+                           iperf_coverage at 0, so it is visible rather than
+                           simply absent or marked TESTED.
                            Writes <run-dir>/iperf_overlay.tsv unless
                            --overlay-out says otherwise; see the --overlay-*
                            flags above.
@@ -5235,6 +5237,7 @@ for row in measured:
 
 # What fraction of a host's own directions produced a number. A host whose
 # mesh half failed reads 50% here even when its one good link is fast.
+unanswered = []     # hosts named only by failed tests aimed at them
 for host in hosts:
     halves = []
     if sent_total[host]:
@@ -5257,7 +5260,15 @@ for host in hosts:
              ["of=%d" % planned])
     if sent_total[host] or recv_total[host]:
         emit("tests", host, "%d" % (sent_total[host] + recv_total[host]))
-        emit("state", host, "TESTED")
+        # In a mesh a host that was down still has rows -- every peer's
+        # failed test to it names it -- but it sent no test and nothing sent
+        # to it measured: it never answered, so it is NO-DATA, not TESTED.
+        # A host that ran its own tests stays TESTED even if all failed.
+        if sent_total[host] or recv_ok[host]:
+            emit("state", host, "TESTED")
+        else:
+            unanswered.append(host)
+            emit("state", host, "NO-DATA")
     if byte_total[host]:
         emit("gbytes", host, trim(byte_total[host] / 1e9),
              ["flows=%d" % len(carried[host])])
@@ -5273,8 +5284,8 @@ for host in hosts:
 # they are simply absent from the results file, and an absent element on a
 # floor plan reads as "not part of this test" -- the one reading that is
 # certainly wrong. iperf_state=NO-DATA says the host was asked and never
-# answered, and 0% success puts it on the same numeric overlay as every other
-# broken host.
+# answered (as for an `unanswered` host above), and 0% success puts it on the
+# same numeric overlay as every other broken host.
 silent = []
 for host in expected:
     if host not in host_seen:
@@ -5482,6 +5493,11 @@ if silent:
                      "no rows at all; exported as iperf_state=NO-DATA with 0%% "
                      "coverage so they are visible rather than absent: %s\n"
                      % (len(silent), " ".join(sorted(silent)[:8])))
+if unanswered:
+    sys.stderr.write("export-overlay: %d host(s) sent no test and had none "
+                     "measured into them (unreachable, down, no daemon); "
+                     "exported as iperf_state=NO-DATA: %s\n"
+                     % (len(unanswered), " ".join(sorted(unanswered)[:8])))
 if untimed:
     sys.stderr.write("export-overlay: %d host(s) have no test_start/duration "
                      "in the csv, so iperf_mbps_duplex is left out for them "

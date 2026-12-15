@@ -425,6 +425,49 @@ test_export_overlay_shows_hosts_that_never_reported() {
     assert_eq "0" "$ghost" "a silent host gets no throughput samples" || return 1
 }
 
+# A host that was down in a mesh is not absent from the CSV: every peer's
+# failed test to it names it. h3 here sent nothing and nothing reached it.
+write_down_host_csv() {
+    local run_dir; run_dir="$(RUN_DIR)"
+    mkdir -p "$run_dir"
+    ln -sfn "$IPERF_RUN_ID" "$RESULTS_BASE/latest"
+    cat > "$run_dir/iperf_results.csv" <<'CSV'
+timestamp,source,target,status,protocol,duration_s,parallel_streams,bind_iface,bind_ip,bytes_transferred,bps,mbps,src_port,dst_port,pair_a,pair_b,filename,error,test_start
+20260101120000,h1,h2,OK,TCP,10,1,,,1250000000,1000000000,1000.0,54321,5001,h1,h2,h1_to_h2.log,,1767268800
+20260101120000,h2,h1,OK,TCP,10,1,,,1250000000,1000000000,1000.0,54321,5001,h2,h1,h2_to_h1.log,,1767268800
+20260101120000,h1,h3,NO_SUMMARY,TCP,10,1,,,,,,,,h1,h3,h1_to_h3.log,connect failed: No route to host,1767268800
+20260101120000,h2,h3,NO_SUMMARY,TCP,10,1,,,,,,,,h2,h3,h2_to_h3.log,connect failed: No route to host,1767268800
+CSV
+}
+
+test_export_overlay_marks_a_host_that_never_answered_no_data() {
+    write_down_host_csv
+    write_server_list h1 h2 h3 >/dev/null
+    local samples err
+    samples="$(bash "$ORCH" export-overlay --overlay-out - 2>"$TEST_TMPDIR/err" | samples_of)"
+    err="$(cat "$TEST_TMPDIR/err")"
+    # h3 is the target of two failed tests and the source of none: it never
+    # answered, whatever the rows that name it say.
+    assert_contains "$samples" "iperf_state	h3	NO-DATA" "a host that never answered is NO-DATA" || return 1
+    assert_not_contains "$samples" "iperf_state	h3	TESTED" "not TESTED" || return 1
+    assert_contains "$samples" "iperf_ok_pct	h3	0	sent=0/0	recv=0/2" "its success rate stays 0" || return 1
+    assert_contains "$samples" "iperf_coverage	h3	0	of=2" "and so does its coverage" || return 1
+    assert_contains "$samples" "iperf_state	h1	TESTED" "a host that ran is still TESTED" || return 1
+    assert_contains "$err" "exported as iperf_state=NO-DATA: h3" "stderr names it" || return 1
+}
+
+test_export_overlay_keeps_a_host_whose_own_tests_all_failed_tested() {
+    write_down_host_csv
+    # h4 ran its tests, and every one of them failed: it answered, so it is
+    # TESTED, and its 0% success rate says the rest.
+    printf '%s\n' "20260101120000,h4,h1,NO_SUMMARY,TCP,10,1,,,,,,,,h4,h1,h4_to_h1.log,no summary line,1767268800" \
+        >> "$(RUN_DIR)/iperf_results.csv"
+    local samples
+    samples="$(bash "$ORCH" export-overlay --overlay-out - 2>/dev/null | samples_of)"
+    assert_contains "$samples" "iperf_state	h4	TESTED" "a host whose own tests all failed stays TESTED" || return 1
+    assert_contains "$samples" "iperf_ok_pct	h4	0	sent=0/1	recv=0/0" "with 0% success" || return 1
+}
+
 test_export_overlay_scales_absolutely_against_a_line_rate() {
     write_csvs
     local samples meta
@@ -610,6 +653,8 @@ run_test test_export_overlay_omits_duplex_it_cannot_know
 run_test test_export_overlay_colours_failures_by_kind
 run_test test_export_overlay_records_the_bound_interface
 run_test test_export_overlay_shows_hosts_that_never_reported
+run_test test_export_overlay_marks_a_host_that_never_answered_no_data
+run_test test_export_overlay_keeps_a_host_whose_own_tests_all_failed_tested
 run_test test_export_overlay_scales_absolutely_against_a_line_rate
 run_test test_export_overlay_totals_the_data_carried
 run_test test_export_overlay_measures_coverage_against_the_planned_peers
