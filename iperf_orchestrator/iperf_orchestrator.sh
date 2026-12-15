@@ -1047,7 +1047,24 @@ _default_run_id() { date '+%Y-%m-%d_%H-%M-%S'; }
 
 _ensure_run_id() {
     if [ -z "$RUN_ID" ]; then
-        RUN_ID="$(_default_run_id)"
+        # A run started in the same second as another (or after one that
+        # failed part way) gets a directory of its own: the first free name
+        # of <timestamp>, <timestamp>_2, _3, ..., claimed by a mkdir without
+        # -p, which only one of two commands started together can win
+        # (IO-078). An explicit --run-id addresses that run as before. A dry
+        # run claims nothing under RESULTS_BASE (IO-036).
+        local base n=1
+        base="$(_default_run_id)"
+        RUN_ID="$base"
+        if [ "${IPERF_DRY_RUN:-0}" != "1" ]; then
+            mkdir -p "$RESULTS_BASE" 2>/dev/null || true
+            until mkdir "$RESULTS_BASE/$RUN_ID" 2>/dev/null; do
+                [ -e "$RESULTS_BASE/$RUN_ID" ] || [ -L "$RESULTS_BASE/$RUN_ID" ] \
+                    || die "cannot create the run directory $RESULTS_BASE/$RUN_ID"
+                n=$((n + 1))
+                RUN_ID="${base}_$n"
+            done
+        fi
     fi
     RESULTS_DIR="$RESULTS_BASE/$RUN_ID"
     # A dry run leaves RESULTS_BASE and its latest link alone (IO-036): what

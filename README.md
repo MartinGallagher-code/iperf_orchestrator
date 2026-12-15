@@ -1087,7 +1087,7 @@ whole number ended in a Python traceback.)
 <!-- docs:run-directories -->
 ## Stateless mode and run directories
 
-There is no state file. Each invocation that produces results creates a fresh `./results/<run-id>/` directory (run-id = timestamp), and `./results/latest` is updated to point at it (a `--dry-run` does neither; see `--dry-run`). Read-side commands (`parse-csv`, `parse-cpu`, `make-pivot`, `make-heatmap`, `results-summary`, `export-overlay`) follow `latest` by default, or take `--run-id <id>` to address a specific run. `status` derives state by probing hosts live (running `iperf -v` and `pgrep iperf` on each).
+There is no state file. Each invocation that produces results creates a fresh `./results/<run-id>/` directory (run-id = timestamp), and `./results/latest` is updated to point at it (a `--dry-run` does neither; see `--dry-run`). A run that starts in the same second as one whose directory is already there is given the next free name, `<timestamp>_2`, then `_3` and so on, so two commands started together, or one straight after another that failed part way, each get a run of their own; earlier versions wrote the second into the first one's directory. An explicit `--run-id` or `IPERF_RUN_ID` still names its run as given, existing or not. Read-side commands (`parse-csv`, `parse-cpu`, `make-pivot`, `make-heatmap`, `results-summary`, `export-overlay`) follow `latest` by default, or take `--run-id <id>` to address a specific run. `status` derives state by probing hosts live (running `iperf -v` and `pgrep iperf` on each).
 
 Every subcommand is safe to re-run individually. Common workflows:
 
