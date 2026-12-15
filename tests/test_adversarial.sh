@@ -1228,6 +1228,77 @@ test_finished_run_leaves_no_sid_file_and_clean_removes_one() {
     [ ! -e "$REMOTE_DIR" ] || { echo "REMOTE_DIR survived: $(ls -A "$REMOTE_DIR")" >&2; return 1; }
 }
 
+# ---- The round's sessions open --ssh-jobs at a time (IO-042) ---------------
+
+# count_logins REGEX: an ssh that, for a command matching REGEX, takes 0.3 s
+# to "log in" before the remote command starts, and records in
+# $TEST_TMPDIR/logins_seen how many such logins were under way at once.
+count_logins() {
+    mv "$FAKE_BIN/ssh" "$FAKE_BIN/ssh.counted"
+    mkdir -p "$TEST_TMPDIR/logging_in"
+    {
+        echo '#!/usr/bin/env bash'
+        printf 'dir=%q; real=%q; re=%q\n' "$TEST_TMPDIR" "$FAKE_BIN/ssh.counted" "$1"
+        cat <<'EOF'
+if [[ "$*" =~ $re ]]; then
+    touch "$dir/logging_in/$$"
+    sleep 0.3
+    ls "$dir/logging_in" | wc -l >> "$dir/logins_seen"
+    rm -f "$dir/logging_in/$$"
+fi
+exec "$real" "$@"
+EOF
+    } > "$FAKE_BIN/ssh"
+    chmod +x "$FAKE_BIN/ssh"
+}
+
+# logins_at_once: the most logins count_logins saw under way at once.
+logins_at_once() { sort -n "$TEST_TMPDIR/logins_seen" 2>/dev/null | tail -n 1; }
+
+# --ssh-jobs 2 on six hosts: the parallel round logs in at most two at a
+# time (2.13.2 opened all six at once), and every host still starts its
+# tests at the scheduled moment.
+test_parallel_round_opens_its_sessions_ssh_jobs_at_a_time() {
+    sandbox_two_hosts h1 h2 h3 h4 h5 h6
+    count_logins "\.sh' [0-9]+\$"
+    orch --ssh-jobs 2 --start-delay 5 --duration 1 run-tests parallel
+    assert_status 0 "$RUN_RC" "parallel round: $RUN_OUT" || return 1
+    assert_eq 6 "$(grep -c . "$TEST_TMPDIR/logins_seen")" "round logins counted" || return 1
+    assert_eq 2 "$(logins_at_once)" "logins under way at once, --ssh-jobs 2" || return 1
+    assert_not_contains "$RUN_OUT" "past the scheduled start" || return 1
+    local at starts
+    at=$(grep -oE "\.sh' [0-9]+" "$FAKE_SSH_LOG" | awk '{print $2}' | sort -u)
+    assert_eq 1 "$(printf '%s\n' "$at" | grep -c .)" "one scheduled start: $at" || return 1
+    starts=$(cat "$REMOTE_DIR"/iperf_test_*.log | grep -oE 'test_start=[0-9]+' | cut -d= -f2 | sort -n)
+    assert_eq 30 "$(printf '%s\n' "$starts" | grep -c .)" "test logs" || return 1
+    local first last
+    first=$(printf '%s\n' "$starts" | head -n 1); last=$(printf '%s\n' "$starts" | tail -n 1)
+    [ "$first" -ge "$at" ] && [ $((last - first)) -le 1 ] || {
+        echo "scheduled start $at, tests started from $first to $last" >&2; return 1
+    }
+}
+
+# rolling mode opens its sessions the same way.
+test_rolling_opens_its_sessions_ssh_jobs_at_a_time() {
+    sandbox_two_hosts h1 h2 h3 h4 h5 h6
+    count_logins 'PEERS=\('
+    orch --ssh-jobs 2 --duration 1 --total-time 2 run-tests rolling
+    assert_status 0 "$RUN_RC" "rolling round: $RUN_OUT" || return 1
+    assert_eq 6 "$(grep -c . "$TEST_TMPDIR/logins_seen")" "rolling logins counted" || return 1
+    assert_eq 2 "$(logins_at_once)" "logins under way at once, --ssh-jobs 2" || return 1
+}
+
+# Opening the sessions one at a time takes longer than a 1 s --start-delay:
+# the round says the hosts did not start together, naming --start-delay.
+test_round_that_opens_past_its_start_says_so() {
+    sandbox_two_hosts h1 h2 h3 h4 h5 h6
+    count_logins "\.sh' [0-9]+\$"
+    orch --ssh-jobs 1 --start-delay 1 --duration 1 run-tests parallel
+    assert_status 0 "$RUN_RC" "parallel round: $RUN_OUT" || return 1
+    assert_contains "$RUN_OUT" "past the scheduled start" || return 1
+    assert_contains "$RUN_OUT" "raise --start-delay (now 1 s)" || return 1
+}
+
 ADV_TESTS=(
     test_remote_dir_quote_reaches_host_literally_in_cleanup
     test_server_bind_quote_reaches_host_literally
@@ -1296,6 +1367,9 @@ ADV_TESTS=(
     test_stale_sid_file_never_signals_another_session
     test_stop_run_stops_the_runs_own_session
     test_finished_run_leaves_no_sid_file_and_clean_removes_one
+    test_parallel_round_opens_its_sessions_ssh_jobs_at_a_time
+    test_rolling_opens_its_sessions_ssh_jobs_at_a_time
+    test_round_that_opens_past_its_start_says_so
 )
 
 for t in "${ADV_TESTS[@]}"; do

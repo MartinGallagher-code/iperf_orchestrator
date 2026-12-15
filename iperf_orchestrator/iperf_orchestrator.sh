@@ -1832,7 +1832,8 @@ COMMON FLAGS (all become plan defaults once 'gen' has run):
     --bandwidth, -b RATE       cap each stream's rate (iperf2 -b), e.g. 100m, 1g;
                                lowercase k/m/g decimal, UPPERCASE K/M/G binary
     --streams, -P N            parallel TCP streams within each test
-    --ssh-jobs, -j N           max concurrent SSH/SCP fan-out (default $IPERF_SSH_JOBS)
+    --ssh-jobs, -j N           max concurrent SSH/SCP fan-out, the round's
+                               logins included (default $IPERF_SSH_JOBS)
     --ssh-user, -u USER        SSH login user (default $SSH_USER)
     --output, -o DIR           results directory (default $RESULTS_BASE)
     -h, --help                 show this help
@@ -1893,7 +1894,8 @@ GLOBAL FLAGS (override env vars; both --flag value and --flag=value work):
                                round -- every other host tests against HOST at
                                once -- instead of the host-at-a-time sweep
     --streams, -P N            parallel streams within each test (default $IPERF_STREAMS)
-    --ssh-jobs, -j N           max concurrent SSH/SCP fan-out (default $IPERF_SSH_JOBS)
+    --ssh-jobs, -j N           max concurrent SSH/SCP fan-out, the round's
+                               logins included (default $IPERF_SSH_JOBS)
     --total-time SECONDS       rolling mode wall-time (default $IPERF_TOTAL_TIME)
     --host-flows N             concurrent iperf procs per directed edge (parallel)
                                or per-host concurrency cap (rolling). (default $IPERF_HOST_FLOWS)
@@ -3380,6 +3382,33 @@ cmd_run_tests() {
     return 0
 }
 
+# The round's ssh sessions (parallel, all->one, rolling) are opened at
+# most --ssh-jobs at a time (IO-042): a jump host's sshd refuses logins
+# beyond its MaxStartups. Each session stays open until its host's part
+# ends, so the cap is on the opening only. A session is opening until the
+# first line its remote command prints, _SESSION_OPEN, is in its log, or
+# it has ended. _OPENING holds, in threes, the pid, the log and the log's
+# size when the session started, of those opening: a host's log can hold
+# its earlier rounds (IO-054), so only what follows that size is read.
+_SESSION_OPEN='iperf-orchestrator: session open'
+_OPENING=()
+# _opening_wait MAX: return once fewer than MAX sessions are opening.
+_opening_wait() {
+    local max="$1" i still
+    while :; do
+        still=()
+        for ((i = 0; i < ${#_OPENING[@]}; i += 3)); do
+            kill -0 "${_OPENING[i]}" 2>/dev/null || continue
+            tail -c "+$(( _OPENING[i+2] + 1 ))" "${_OPENING[i+1]}" 2>/dev/null \
+                | grep -qxF -- "$_SESSION_OPEN" && continue
+            still+=("${_OPENING[i]}" "${_OPENING[i+1]}" "${_OPENING[i+2]}")
+        done
+        _OPENING=(${still[@]+"${still[@]}"})
+        [ $(( ${#_OPENING[@]} / 3 )) -lt "$max" ] && return 0
+        sleep 0.1 2>/dev/null || sleep 1
+    done
+}
+
 # Rolling probe: each host runs an independent loop for IPERF_TOTAL_TIME
 # seconds. Each iteration: pick the least-tested peer (random tiebreak),
 # small jitter to desync hosts, run one short iperf -c, log result. No
@@ -3391,6 +3420,7 @@ _run_rolling() {
     local hosts=()
     while IFS= read -r h; do [ -n "$h" ] && hosts+=("$h"); done < <(read_servers)
     local pids=() src
+    _OPENING=()
     for src in "${hosts[@]}"; do
         local peers="" peer_conn_ips_decl="declare -A PEER_CONN_IPS=( " p qp qc
         for p in "${hosts[@]}"; do
@@ -3427,7 +3457,9 @@ _run_rolling() {
                 sample_secs=$((IPERF_TOTAL_TIME + IPERF_DURATION + 33))
             fi
         fi
+        _opening_wait "$IPERF_SSH_JOBS"
         ssh_run "$src" "
+            echo $(_shq "$_SESSION_OPEN")
             set -u
             $(_remote_dir_guard "$src" create)
             cd '$rd'
@@ -3593,6 +3625,7 @@ _run_rolling() {
             echo \"\$(date '+%F %T') DONE\" >> \"\$_stf\"
         " > "$hostlog" 2>&1 3>&1 &
         pids+=("$!")
+        _OPENING+=("$!" "$hostlog" 0)
     done
     log "Rolling loops started on ${#pids[@]} host(s): new probes for ${IPERF_TOTAL_TIME}s, then the ones still running finish..."
     local pid
@@ -3658,15 +3691,20 @@ _run_one_round() {
     else
         while IFS= read -r h; do [ -n "$h" ] && sources+=("$h"); done < <(read_servers)
     fi
-    local pids=() src r
+    local pids=() who=() src r off
+    _OPENING=()
     # The receivers first, so their samplers are running when the
-    # senders' clients start.
+    # senders' clients start. Their sessions count against --ssh-jobs as
+    # the senders' do (IO-042).
     for r in ${receivers[@]+"${receivers[@]}"}; do
         local rsafe; rsafe=$(_sanitize_host "$r")
         local rlog="$LOGS_DIR/run_${rsafe}.log"
         printf '=== %s %s -> %s (receiving: CPU samples only) ===\n' "$(ts)" "${sources[*]}" "$r" >> "$rlog"
-        ssh_run "$r" "$(_remote_dir_guard "$r")$(_shq "$REMOTE_DIR/run_iperf_${rsafe}_${RUN_ID}.sh") $start_time '' receive" >> "$rlog" 2>&1 &
-        pids+=("$!")
+        _opening_wait "$IPERF_SSH_JOBS"
+        off=$(wc -c < "$rlog")
+        ssh_run "$r" "echo $(_shq "$_SESSION_OPEN"); $(_remote_dir_guard "$r")$(_shq "$REMOTE_DIR/run_iperf_${rsafe}_${RUN_ID}.sh") $start_time '' receive" >> "$rlog" 2>&1 &
+        pids+=("$!"); who+=("$r")
+        _OPENING+=("$!" "$rlog" "$off")
     done
     for src in "${sources[@]}"; do
         local safe; safe=$(_sanitize_host "$src")
@@ -3686,16 +3724,26 @@ _run_one_round() {
         else
             : > "$hostlog"
         fi
+        _opening_wait "$IPERF_SSH_JOBS"
+        off=$(wc -c < "$hostlog")
         # REMOTE_DIR is checked again right before its script runs as the
         # SSH user (IO-003): a directory someone else can write to may
         # hold a script swapped in since distribute-scripts.
-        ssh_run "$src" "$(_remote_dir_guard "$src")$(_shq "$script") $start_time$arg" >> "$hostlog" 2>&1 &
-        pids+=("$!")
+        ssh_run "$src" "echo $(_shq "$_SESSION_OPEN"); $(_remote_dir_guard "$src")$(_shq "$script") $start_time$arg" >> "$hostlog" 2>&1 &
+        pids+=("$!"); who+=("$src")
+        _OPENING+=("$!" "$hostlog" "$off")
     done
+    # The scripts wait for start_time; a session that opened after it
+    # started its host's tests late, out of step with the others.
+    if [ "$start_time" -gt 0 ] && [ "${START_DELAY:-0}" -gt 0 ]; then
+        _opening_wait 1
+        local late=$(( $(date +%s) - start_time ))
+        [ "$late" -gt 0 ] && warn "opening the round's ${#pids[@]} ssh session(s), --ssh-jobs $IPERF_SSH_JOBS at a time, ran ${late} s past the scheduled start, so the hosts did not start their tests together: raise --start-delay (now $START_DELAY s)"
+    fi
     local p
     local i=0
     for p in "${pids[@]}"; do
-        wait "$p" || _ROUND_FAILED+=("${sources[$i]}")
+        wait "$p" || _ROUND_FAILED+=("${who[$i]}")
         i=$((i + 1))
     done
 }

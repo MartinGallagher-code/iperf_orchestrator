@@ -366,7 +366,7 @@ IPERF_DURATION=60 ./iperf-orchestrator.sh all          # env var still works
 | `IPERF_TEST_TIMEOUT` | `--test-timeout` | `duration + 30` | hard cap per iperf -c, enforced with coreutils `timeout` on the remote host; `0` disables; otherwise it must be longer than the duration (see **Run modes**) |
 | `IPERF_SINGLE_SERVER` | `--single-server` | *(unset)* | sequential-host mode only: one all→one round against this host instead of the host-at-a-time sweep; `run`, `all` and `start` refuse it with another mode, or for a host not in the list, before any host is contacted |
 | `IPERF_STREAMS` | `--streams`, `-P` | `1` | parallel TCP streams within each test (iperf2 `-P`) |
-| `IPERF_SSH_JOBS` | `--ssh-jobs`, `-j` | 4×cores, capped at 32 | max concurrent SSH/SCP fan-out (capped concurrency) |
+| `IPERF_SSH_JOBS` | `--ssh-jobs`, `-j` | 4×cores, capped at 32 | max concurrent SSH/SCP fan-out (capped concurrency) for every step that reaches the hosts; the round (`run-tests`) opens its sessions this many at a time |
 | `IPERF_TOTAL_TIME` | `--total-time` | `300` | rolling mode wall-time (seconds) |
 | `IPERF_HOST_FLOWS` | `--host-flows` | `1` | concurrent iperf processes per directed edge (parallel/sequential) or per-host concurrency cap (rolling) |
 | `IPERF_BANDWIDTH` | `--bandwidth`, `-b` | *(unset)* | cap each stream's target rate (iperf2 `-b`), e.g. `100m`, `1g` — lowercase for Mb/s and Gb/s; see **Rate units** below |
@@ -501,7 +501,7 @@ Setup and teardown subcommands (`check-iperf`, `check-servers`, `start-servers`,
 
 The default is derived from the orchestrator host's core count (4× cores, floor 4, capped at 32), which keeps its SSH agent and the per-host sshd happy on most fleets. Bump it (e.g. `--ssh-jobs 64`) when you have hundreds of hosts and the orchestrator's CPU/network can absorb it; lower it if `MaxStartups` on your sshds rejects connections.
 
-The actual `run-tests parallel` mode is *not* throttled by `--ssh-jobs` — it has to open one SSH session per host simultaneously to hit the synchronized start barrier. `--ssh-jobs` only caps the setup/teardown fan-outs.
+The round (`run-tests`) caps how many of its sessions are logging in at once, which is what `MaxStartups` counts: a `parallel` round, an all-to-one round (`--single-server`) and `rolling` mode open their sessions at most `--ssh-jobs` at a time, each opening when an earlier one has started its host's part. Every session then stays open until its host's part ends, so all of them are open together during the round. The hosts still start together, at the scheduled moment, as long as `--start-delay` covers the opening; if opening the sessions runs past it, the round says so in a warning naming `--start-delay` (with `--start-delay 0` there is no scheduled moment to miss). Each host's `logs/run_<host>.log` (`rolling_<host>.log`) starts with `iperf-orchestrator: session open`, the line the orchestrator waits for.
 
 #### SSH key setup
 
@@ -599,7 +599,7 @@ came back `NO_SUMMARY` from a run that exited 0.)
 ## How it works
 
 ### Synchronized start (`parallel` mode)
-The orchestrator computes `start_time = now + START_DELAY` once locally, pushes that epoch timestamp to every host as a script argument, and each remote run-script sleeps until that epoch before launching iperf. All hosts start within a fraction of a second of each other.
+The orchestrator computes `start_time = now + START_DELAY` once locally, pushes that epoch timestamp to every host as a script argument, and each remote run-script sleeps until that epoch before launching iperf. All hosts start within a fraction of a second of each other. The sessions that carry it are opened `--ssh-jobs` at a time, so `--start-delay` has to cover opening all of them; the round warns when it did not.
 
 ### Per-host run scripts
 Generated locally with each host's targets baked in, then distributed once via scp. The remote side has no orchestration logic — it's just a target list, a synchronization barrier, mpstat in the background, and a fan-out of one-way `iperf -c` calls (one per target, or `--host-flows` per target, all backgrounded and `wait`-ed, each under the per-test time limit).

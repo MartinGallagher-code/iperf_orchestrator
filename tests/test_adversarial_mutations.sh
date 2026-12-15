@@ -191,8 +191,8 @@ MUTATIONS=$(cat <<'TABLE'
 --- if [ -n \"\$_iobad\" ]; then echo
 +++ if false; then echo
 ### test_run_tests_refuses_a_script_in_a_writable_remote_dir
---- "$(_remote_dir_guard "$src")$(_shq
-+++ "$(_shq
+--- ; $(_remote_dir_guard "$src")$(_shq
++++ ; $(_shq
 ### test_start_servers_refuses_a_world_writable_remote_dir
 --- $(_remote_dir_guard "$host" create)cd -- \"\$_iod\"
 +++ _iod=$(_shq "$REMOTE_DIR"); mkdir -p -- \"\$_iod\"; cd -- \"\$_iod\"
@@ -277,6 +277,15 @@ MUTATIONS=$(cat <<'TABLE'
 ### test_finished_run_leaves_no_sid_file_and_clean_removes_one
 ---     *) echo "\$_sid" > "\$SID_FILE" && trap 'rm -f "\$SID_FILE"' EXIT ;;
 +++     *) echo "\$_sid" > "\$SID_FILE" ;;
+### test_parallel_round_opens_its_sessions_ssh_jobs_at_a_time
+---         _opening_wait "$IPERF_SSH_JOBS"
++++         :
+### test_rolling_opens_its_sessions_ssh_jobs_at_a_time
+---         _opening_wait "$IPERF_SSH_JOBS"
++++         :
+### test_round_that_opens_past_its_start_says_so
+--- [ "$late" -gt 0 ] && warn
++++ [ "$late" -gt 0 ] && :
 TABLE
 )
 export MUTATIONS
