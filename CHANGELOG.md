@@ -4,6 +4,120 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.15.0] - 2026-12-15
+
+The results CSV, the CPU summary and what collect-results fetches, fixed
+(shared_tools tickets IO-048, IO-049, IO-059, IO-062, IO-064 and IO-065,
+found while writing the book on iperf-orchestrator): the CSVs have LF line
+endings, failure rows keep the test's header fields, a test the timeout
+killed says so, rows a host list leaves out are counted and named, a CPU
+log's host is read without its run id, and each host's daemon log comes
+back with the results.
+
+### Added
+
+- **`collect-results` brings back each host's iperf daemon log** (IO-062).
+  It looked for an `iperf_server_<host>_<run-id>.log` that nothing writes,
+  and its `-v` line said "N client logs + server log + status" whatever
+  came back, while the daemon's own output, `iperf_daemon_<host>_<port>.log`
+  in `REMOTE_DIR`, was never fetched. It now comes back into the run
+  directory, whole and under its own name (it is per host and port, and
+  every daemon started on that port appends to it, so it holds earlier
+  runs' lines too), for the port in force. A host's tarball still yields
+  only that host's own daemon log, status and CPU files. The `-v` line
+  names what came back: `2 client logs, daemon log, CPU log, status`.
+  `cleanup` still counts `iperf_server_*.log` as the tool's own. README
+  says so.
+
+### Fixed
+
+- **`parse-csv` keeps `NO_HEADER` and `READ_ERROR` rows under a host list,
+  and says truly what the list dropped** (IO-048). With a server list or
+  plan in force it kept only rows whose two hosts were both in it, so a
+  log emptied by a full disk, or one that could not be read, vanished from
+  the CSV and from `results-summary`'s failure count, and the message
+  blamed the list: "Filtered 1 row(s) for hosts not in current
+  servers.txt", whichever list it was. Those rows are now kept. Rows the
+  list does drop are reported with their hosts and the list:
+  `Left out 14 row(s) for host(s) not in the plan (./iperf_plan.conf):
+  node05`. The `Wrote` line counts every log read and the rows left out
+  (`Wrote 42 rows (41 OK, 14 left out) from 56 log files ...`), and a list
+  that leaves no row says so instead of "No log files found" (still exit
+  1, nothing written). `parse-cpu`'s filter message says the same.
+  `make-pivot` and `make-heatmap` skip a row that names no source or
+  target, which drew a host with an empty name, a blank row and a blank
+  column. README's output schema describes the filter.
+- **A failed test's row keeps its log header's fields** (IO-049). A
+  `NO_SUMMARY` row (a refused, timed-out or cut-short test) had empty
+  `duration_s`, `parallel_streams`, `bind_iface`, `bind_ip` and
+  `test_start`, and a `DIRECTION_MISSING` row had no `test_start`, though
+  the log's header holds them all. Both now carry them, as an `OK` row
+  does; `NO_HEADER` and `READ_ERROR` rows have no header and are
+  unchanged. So `export-overlay --overlay-window N` now leaves out failures
+  that started before the window, as it does measured tests: before, every
+  failed probe of a long rolling run counted inside the window. README's
+  output schema and `--overlay-window` section say so.
+- **`iperf_results.csv` and `cpu_summary.csv` end their lines with LF, not
+  CRLF** (IO-059). Python's `csv` default left a carriage return on the
+  last field of every line (`test_start`, `filename`) for a shell script
+  to strip. `make-pivot`, `make-heatmap`, `results-summary` and
+  `export-overlay` still read a CRLF CSV written by 2.13.2 or earlier.
+- **A CPU log without a `# host=` line is credited to its host, without
+  the run id** (IO-064). `parse-cpu` took the host from the file name
+  `cpu_<host>_<run-id>.log` by dropping only `cpu_` and `.log`, so an
+  emptied log's `PARSE_ERROR` row named `node03_2026-12-01_09-00-00`; under
+  a server list or plan the row was then dropped and the host vanished
+  from `cpu_summary.csv`. The `_<run-id>` now comes off too (a sanitized
+  IPv6 name stays sanitized). README's `host` column says where the host
+  comes from.
+- **A test killed by the per-test cap says so in its test log and in the
+  CSV** (IO-065). README said it was reported as a `FAIL` with "killed by
+  test timeout" in its log; the words were only in the run scripts'
+  `[FAIL]` line in `logs/run_<host>.log`, and `rolling` wrote
+  `exit_status=124`. The run scripts and the rolling loop now append
+  `# killed by test timeout after Ns` to the test log, `rolling`'s
+  `[FAIL]` line says it as the run scripts' does, and `parse-csv` puts it
+  in the `NO_SUMMARY` row's `error` column (so the overlays' `err=`). It
+  reads a 2.13.2 log's `# exit_status: 124` under `# cmd: timeout Ns ...`
+  the same way. The status stays `NO_SUMMARY`. README's run-modes section
+  says so.
+
+### Tests
+
+- `tests/test_collect_results.sh`: `test_collect_results_pulls_the_daemon_logs`
+  replaces the server-log test and checks the `-v` line; the seeded hosts
+  and the IPv6 test plant the daemon log. `tests/test_adversarial.sh`'s
+  collect test becomes
+  `test_collect_keeps_only_this_hosts_cpu_status_and_daemon_files` (h1's
+  tarball holds h2's daemon log, not kept, and its own, kept), with its
+  mutation moved and a second that globs only the daemon log (IO-062).
+- `tests/test_parse_csv.sh`: a `NO_HEADER` row kept under a list, a list
+  that leaves no rows, the plan named in the message, and the existing
+  filter test checks the message; `tests/test_pivot_rendering.sh`: a row
+  that names no host; `tests/test_parse_cpu.sh`: the hosts the list left
+  out. The parse-csv and parse-cpu records in
+  `tests/test_no_cwd_imports_mutations.sh` follow their heredoc lines, which
+  now pass the list label (and, for parse-cpu, the run id, IO-064)
+  (IO-048).
+- `tests/test_parse_csv.sh`: a `NO_SUMMARY` row with the header's fields
+  and a `DIRECTION_MISSING` row with `test_start`;
+  `tests/test_export_overlay.sh`: `--overlay-window 60` leaves out a
+  refusal from an hour before (IO-049).
+- `tests/test_parse_csv.sh` and `tests/test_parse_cpu.sh`: no carriage
+  return in either CSV, and a CRLF CSV through `make-pivot`,
+  `make-heatmap`, `results-summary` and `export-overlay` (IO-059).
+- `tests/test_parse_cpu.sh`: an empty `cpu_h1_<run-id>.log` under a list
+  naming h1 gives a `PARSE_ERROR` row for `h1`; the file-name fallback
+  test now expects `legacy-host` exactly (IO-064).
+- `tests/test_parse_csv.sh`: a 2.13.2 log with `# exit_status: 124` and a
+  log as written now; `tests/test_generated_remote_script.sh`: parallel
+  and rolling rounds on the sandbox ssh with a hanging `iperf -c`
+  (`--duration 1 --test-timeout 2`): every test log, the rolling `[FAIL]`
+  line and the CSV say "killed by test timeout after 2s" (IO-065).
+
+  Every new test fails on 2.13.2 except the CRLF-reading one, which
+  guards what must keep working.
+
 ## [2.14.0] - 2026-12-15
 
 The overlay export, fixed and extended (shared_tools tickets IO-067 to
