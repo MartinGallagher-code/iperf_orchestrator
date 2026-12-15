@@ -209,6 +209,24 @@ CONVENIENCE:
   version                    Print the version and licence (also --version)
 ```
 
+`-h`, `--help`, `--help-advanced` and `--version` work anywhere on the line
+before a `--`, after a command too: `stop --help` prints the help and stops
+nothing, and `start-servers --version` prints the version and contacts no host.
+(2.13.2 and earlier handed the word to the command instead: `stop --help`
+stopped every daemon, and `run --help` was refused as an unknown argument.)
+After a `--` they are the command's own arguments.
+
+A command takes only the arguments shown above, and refuses anything else
+before it contacts a host or writes a file, with exit status 1: a host name,
+a stray word, or a global flag misspelt after the command.
+`stop-servers node03` stops with `stop-servers: unknown argument: node03
+(stop-servers takes no arguments)`, and `check-iperf --typo` names the
+command as well as the flag. `run-tests` takes one mode at most, so
+`run-tests parallel rolling` and `run-tests parallel --for 60` (`--for`
+belongs to `run`) are refused too. `help`, `help-advanced` and `version` run
+whatever follows them. (2.13.2 and earlier dropped such words unseen and did
+the whole job: `stop-servers node03` stopped the daemon on every host.)
+
 The orchestrator is **stateless**: nothing persists between invocations except the contents of the results directory. `status` derives state by probing hosts directly. Server lists are passed via `--servers`/`IPERF_SERVERS`/`./servers.txt` — or carried by the plan file. Each pipeline run creates a fresh `<results>/<run-id>/` directory; `<results>/latest` is updated to point at the most recent one.
 
 ### The plan file
@@ -272,6 +290,16 @@ leaves them out when they are only the built-in defaults (up to 2.13.2 it
 never wrote them, so re-running it lost them). Values cannot contain
 whitespace.
 
+A `mode=` (or `IPERF_MODE`) that is not one of the four modes is refused by
+`gen`, `start`, `run`, `all` and `run-tests` before they contact a host:
+`start: unknown mode 'paralel' from IPERF_MODE / mode= in the plan
+./iperf_plan.conf (expected parallel, sequential-host, sequential-pair or
+rolling)`. A mode given on the command line wins over the plan's, so
+`gen parallel` writes a plan with it repaired. (2.13.2 and earlier did not
+check it when the plan was read: `gen` copied it into the plan it wrote, `run`
+and `all` refused it as `cmd_all: unknown argument`, and `start` started every
+daemon before it stopped at the tests.)
+
 **When a plan is loaded.** Every command loads `./iperf_plan.conf` from the
 current directory whenever that file exists, unless `--plan FILE` or
 `$IPERF_PLAN` names another plan. Its settings then apply like flags you
@@ -325,13 +353,13 @@ IPERF_DURATION=60 ./iperf-orchestrator.sh all          # env var still works
 | Env var | Flag | Default | Purpose |
 |---|---|---|---|
 | `IPERF_PLAN` | `--plan` | `./iperf_plan.conf` when it exists | plan file written by `gen` |
-| `IPERF_MODE` | *(plan `mode=` key)* | `parallel` | default run mode when none is passed |
+| `IPERF_MODE` | *(plan `mode=` key)* | `parallel` | default run mode when none is passed; `gen`, `start`, `run`, `all` and `run-tests` refuse one that is not `parallel`, `sequential-host`, `sequential-pair` or `rolling` before contacting any host (exit 1). A mode on the command line wins, so `gen parallel` repairs a plan with a bad `mode=` |
 | `IPERF_SERVERS` | `--servers`, `-s` | plan hosts, else `<script-dir>/servers.txt` (`./servers.txt` for the installed command) | server list path |
 | `RESULTS_BASE` | `--output`, `-o` | plan `output=`, else `<script-dir>/results` (`./results` for the installed command) | base directory for run subdirs |
 | `IPERF_RUN_ID` | `--run-id` | auto-timestamp on write; `latest` symlink on read | which run subdir to address: letters, digits, `.`, `_` and `-` (see **Values that are refused**) |
 | `IPERF_PORT` | `--port` | `5001` | iperf2 listening port |
 | `IPERF_DURATION` | `--duration`, `-d` | `10` | seconds per test |
-| `IPERF_TEST_TIMEOUT` | `--test-timeout` | `duration + 30` | hard cap per iperf -c, enforced with coreutils `timeout` on the remote host; `0` disables |
+| `IPERF_TEST_TIMEOUT` | `--test-timeout` | `duration + 30` | hard cap per iperf -c, enforced with coreutils `timeout` on the remote host; `0` disables; otherwise it must be longer than the duration (see **Run modes**) |
 | `IPERF_SINGLE_SERVER` | `--single-server` | *(unset)* | sequential-host mode only: one all→one round against this host instead of the host-at-a-time sweep |
 | `IPERF_STREAMS` | `--streams`, `-P` | `1` | parallel TCP streams within each test (iperf2 `-P`) |
 | `IPERF_SSH_JOBS` | `--ssh-jobs`, `-j` | 4×cores, capped at 32 | max concurrent SSH/SCP fan-out (capped concurrency) |
@@ -465,7 +493,7 @@ Every connection uses `BatchMode=yes`, so any host still requiring a password wi
 
 #### `--keep-going` for `all`, `run`, `start` and `run-tests`
 
-`all --keep-going` continues past per-host failures (a single host failing `check-iperf` or `start-servers` no longer aborts the whole pipeline). Without it, the first step that records per-host failures aborts the pipeline. `run` passes the flag through to `all`, and `start --keep-going` runs the tests even when some hosts failed to start their daemon. `run-tests` stops when `distribute-scripts` (which it runs first) failed on any host; `run-tests --keep-going` runs the round on the hosts that got their script (since 2.9.0).
+`all --keep-going` continues past per-host failures (a single host failing `check-iperf` or `start-servers` no longer aborts the whole pipeline). Without it, the first step that records per-host failures aborts the pipeline. `run` passes the flag through to `all`, and `start --keep-going` runs the tests even when some hosts failed to start their daemon. `run-tests` stops when `distribute-scripts` (which it runs first) failed on any host; `run-tests --keep-going` runs the round on the hosts that got their script (since 2.9.0). The banner `all` and `run` open with, which the run's `orchestrator.log` keeps, names `--keep-going` only when it was given: `=== Running full pipeline (run-tests mode: parallel, --keep-going)  ===`. (2.13.2 and earlier named it on every run, given or not.)
 
 #### Exit status
 
@@ -477,7 +505,8 @@ Since 2.9.0 a host failure shows in the exit status, not only in a `WARN` line, 
 - `all` (and so `run`) and `start` stop with exit 1 at the first step with a host failure, unless `--keep-going`; for `all` that is `check-iperf` when a host is not ready, before any daemon is started (up to 2.13.2 the checks never failed, and it stopped a step later, at `start-servers`). `clean` exits 1 when a host still has leftovers.
 - `summarize` and `process` go on to analyse whatever `collect-results` brought back. A host that could not be collected from does not by itself make them fail; the `WARN` line names it, and the analysis steps fail as before when there is nothing to analyse.
 - `make-heatmap` exits **1** when its Python cannot import numpy or matplotlib (it exited 2, the status of a refused setting, before), and `process`, which ends with `make-heatmap`, exits 1 with it (it used to exit 0 unless `--overlay` was on).
-- A setting refused at startup exits **2**: a number that is not one, a value outside the characters in **Values that are refused**, an unknown flag or command. Anything else refused before a host is contacted (a missing server list, a host name that cannot be one, a `--remote-dir` the tool will not delete) exits **1**.
+- A setting refused at startup exits **2**: a number that is not one, a value outside the characters in **Values that are refused**, an unknown flag or command. Anything else refused before a host is contacted (a missing server list, a plan named with `--plan` or `IPERF_PLAN` that does not exist, a host name that cannot be one, a `--remote-dir` the tool will not delete) exits **1**.
+- `help`, `help-advanced` and `version` (and `-h`, `--help`, `--help-advanced`, `--version`, and the banner with no command) are the exception: they run whatever is set, a number out of range and a named plan that does not exist included, and exit 0. `help-advanced` shows each setting as it stands, with a `WARN` line for one that every other command would refuse and `(not found)` beside a missing plan. (2.13.2 and earlier stopped them on both.)
 
 #### `--dry-run`, `--verbose`, `--quiet`
 
@@ -518,11 +547,17 @@ seconds; `--test-timeout SECONDS` overrides it, and `--test-timeout 0`
 disables the cap. A test killed by the cap has `# killed by test timeout
 after Ns` in its own test log, in every mode, and its row in
 `iperf_results.csv` is a `NO_SUMMARY` with `killed by test timeout after Ns`
-in the `error` column (and so in the overlays' `err=`). The sender's `[FAIL]`
-line in `logs/run_<host>.log` (`logs/rolling_<host>.log` in `rolling`) says
-the same. 2.13.2 and earlier said it only in the run scripts' `[FAIL]` line
-(`rolling`'s said `exit_status=124`), and the test log had just
-`# exit_status: 124`, which `parse-csv` now reads the same way.
+in the `error` column (and so in the overlays' `err=`). The sender's
+`[FAIL]` line in `logs/run_<host>.log` (`logs/rolling_<host>.log` in
+`rolling`) says the same. 2.13.2 and earlier said it only in the run
+scripts' `[FAIL]` line (`rolling`'s said `exit_status=124`), and the test
+log had just `# exit_status: 124`, which `parse-csv` now reads the same way.
+iperf2 prints a test's summary only when its `-t` window ends, so a cap that
+is not longer than the duration would kill every test before it reports: it
+is refused before anything runs, with exit status 2 and a message naming
+both settings, against the duration the run will use (`run --for N` sets it,
+outside `rolling`). (2.13.2 and earlier accepted it, and every direction
+came back `NO_SUMMARY` from a run that exited 0.)
 
 <!-- docs:end -->
 ---
@@ -567,6 +602,8 @@ For each host, one ssh + one scp + one local untar — instead of N-1 individual
 
 ### Hostname sanitization in filenames
 Server-list entries like `2001:db8::1` or `[fe80::1]` are sanitized when used in filenames (`iperf_test_<src>_to_<dst>_<run-id>.log`, `cpu_<host>_<run-id>.log`, `run_<host>_<run-id>.sh`, the per-host tarballs): colons, slashes, square brackets and whitespace become `_`, so the path is well-formed on every filesystem. The real name travels in each file's header (`# pair_a=…`, `# host=…`) and the parsers read it from there, so the CSV shows hosts exactly as the server list names them, and an IPv6 address no longer produces broken paths or silently dropped logs. Either spelling works for the transfers too: `ssh` is given the bare address (it cannot resolve `[fe80::1]`), and `scp` the bracketed one (it splits `user@2001:db8::1:/path` at the first colon, at host `2001`). Before 2.6.4 a bracketed entry failed at `ssh` and a bare one sent `scp` to the wrong host.
+
+Two entries whose file names would be the same, such as `node:1` and `node_1` (both `run_node_1_<run-id>.sh`), would write over each other's scripts and logs, so a server list holding them is refused before any host is contacted, naming both, and so is a list that names the same host twice. (2.13.2 and earlier only warned about a host listed twice, and the run then failed in `create-scripts`; two entries that shared file names were not noticed at all.)
 
 ### Heatmap auto-degradation
 Cell annotations, axis labels, and figure size adapt to N:
@@ -977,6 +1014,18 @@ line rate is itself a request for the overlay, so `process --overlay-out x.tsv`
 needs no separate `--overlay`. The environment variables only configure the
 export: to have `process` write it, set `IPERF_OVERLAY=1` as well.
 
+The values are checked when any command starts, with the other settings, from
+the flag or the variable: `--overlay-window` must be a whole number (0 or
+more), `--overlay-line-rate` a whole number of 1 or more, `--overlay-format`
+`tsv` or `ndjson`, and `--overlay-run` must hold no whitespace or `"` (spaces at
+its ends are dropped). A bad one stops every command but `help` and `version`
+with exit status 2, before any host is contacted. A `--overlay-map` that names
+no file is refused at the same point when an overlay was asked for
+(`export-overlay`, `--overlay` or `IPERF_OVERLAY=1`). (2.13.2 and earlier
+checked them only when `export-overlay` ran, which in a `run` or `all` is
+after every test, and `--overlay-window` not at all: a value that was not a
+whole number ended in a Python traceback.)
+
 | Flag | Env var | Default | Purpose |
 |---|---|---|---|
 | `--overlay` | `IPERF_OVERLAY` | `0` | also write the overlay during `process` (and so `summarize`, `run`, `all`) |
@@ -1075,8 +1124,9 @@ Since 2.11.0 a value that can never be a run id, a path, a user name, an iperf v
 | iperf values | `--bandwidth`, `--length`, `--window`, `--mss`, their `IPERF_*` variables and plan keys | letters, digits, `.`, `,`, `:`, `+` and `-`, in words separated by spaces (split into words, as always) |
 | host | server-list and plan host lines, `--single-server` | letters, digits, `.`, `_`, `:`, `%` and `-`; an IPv6 address may be in one pair of `[ ]` (`[fe80::1%eth0]`) |
 | on/off setting | `IPERF_NO_NAGLE` and plan `no_nagle=`, `IPERF_DRY_RUN`, `IPERF_ALLOW_SHARED_REMOTE_DIR`, `IPERF_OVERLAY`, `IPERF_OVERLAY_APPEND`, `IPERF_OVERLAY_REDUCE`, `IPERF_OVERLAY_META` | `0` or `1` (empty is the default). Up to 2.13.2 anything else, `yes`, `true` and `on` included, was silently off: `no_nagle=yes` ran without `-N`, and `IPERF_DRY_RUN=true` ran for real |
+| overlay values | `--overlay-window`, `--overlay-line-rate`, `--overlay-format`, `--overlay-run`, `--overlay-map` and their `IPERF_OVERLAY_*` variables | a whole number (0 or more) for the window, 1 or more for the line rate; `tsv` or `ndjson`; a run label with no whitespace or `"`; a map file that exists, when an overlay is asked for (see **Export options**) |
 
-A refused setting stops the command with exit status 2 and names the value and every place it can be set. So does a number that is not one or is out of range (`--port`, `--duration`, `--streams`, `--host-flows`, `--total-time`, `--ssh-jobs`, `--start-delay`); when it came from the plan, the message names the plan's key and the plan file too: `IPERF_STREAMS / --streams / streams= in the plan ./iperf_plan.conf must be a non-negative integer (got 'four')` (up to 2.13.2 it named only the flag and the variable). A refused host stops every command that contacts hosts (`status` included) with exit status 1 and lists every entry it refused; `gen` writes no plan from such a list. `--bind` and `--server-bind` are patterns matched against `ip addr` output, not values, and are not checked. `help` and `version` still run whatever is set.
+A refused setting stops the command with exit status 2 and names the value and every place it can be set. So does a number that is not one or is out of range (`--port`, `--duration`, `--streams`, `--host-flows`, `--total-time`, `--ssh-jobs`, `--start-delay`); when it came from the plan, the message names the plan's key and the plan file too: `IPERF_STREAMS / --streams / streams= in the plan ./iperf_plan.conf must be a non-negative integer (got 'four')` (up to 2.13.2 it named only the flag and the variable). A refused host stops every command that contacts hosts (`status` included) with exit status 1 and lists every entry it refused; `gen` writes no plan from such a list. A server list (or a pair grid's header) that holds the same entry twice, or two entries that would share file names (see **Hostname sanitization in filenames**), is refused the same way, with each such entry named. `--bind` and `--server-bind` are patterns matched against `ip addr` output, not values, and are not checked. `help` and `version` still run whatever is set.
 
 A run that an earlier version made with an id outside the set (`--run-id 'nightly run'`) can still be followed through `latest`, but no longer named with `--run-id`: rename its directory under `results/` to address it.
 

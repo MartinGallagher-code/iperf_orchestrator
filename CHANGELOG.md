@@ -4,6 +4,128 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.0] - 2026-12-15
+
+Command-line handling and the values checked at startup, fixed (shared_tools
+tickets IO-023, IO-031, IO-032, IO-034, IO-035, IO-037, IO-038 and IO-066,
+found while writing the book on iperf-orchestrator). **These change what
+worked before**, as a major version would; they come as 3.3.0 because
+3.0.0, the first major version of this series, has not been published:
+commands now refuse what 2.13.2 accepted and ran. A word a command does
+not take (`stop-servers node03` stopped every daemon) and a second mode to
+`run-tests` exit 1; a server list that names a host twice, which only
+warned, exits 1; a bad `mode=` exits 1 in `gen`, which wrote it into the
+plan; a `--test-timeout` not longer than the duration exits 2, where the
+run exited 0; and a bad `--overlay-*` value exits 2 at startup in any
+command (`export-overlay` exited 1). Also: `--help`, `--help-advanced` and
+`--version` work after a command, `help`, `help-advanced` and `version` run
+whatever the settings hold, and the `run` and `all` banner names
+`--keep-going` only when it was given.
+
+### Changed
+
+- **A command refuses arguments it does not take** (IO-035). The commands
+  that take none (`stop`, `stop-servers`, `check-iperf`, `make-pivot`,
+  `doctor`, `export-overlay` and the rest) dropped any word after them
+  unseen and did the whole job: `stop-servers node03` stopped the daemon on
+  every host. They now stop with exit status 1 before contacting a host or
+  writing a file: `stop-servers: unknown argument: node03 (stop-servers
+  takes no arguments)`. `run-tests` takes one mode at most, so
+  `run-tests parallel rolling` and `run-tests parallel --for 60` are
+  refused too; `run-tests parallel --keep-going` works as before. `help`,
+  `help-advanced` and `version` still run whatever follows them.
+- **A run mode that is none of the four is refused before any host is
+  contacted, naming where it came from** (IO-023). A `mode=paralel` in the
+  plan (or `IPERF_MODE`) was copied by `gen` into the plan it wrote,
+  refused by `run` and `all` as `cmd_all: unknown argument`, and reached
+  by `start` only after every daemon was up. `gen`, `start`, `run`, `all`
+  and `run-tests` now stop with exit status 1 before contacting a host:
+  `start: unknown mode 'paralel' from IPERF_MODE / mode= in the plan
+  ./iperf_plan.conf (expected parallel, sequential-host, sequential-pair or
+  rolling)`. A mode on the command line still wins, so `gen parallel`
+  writes the plan repaired. A stray word after `run` or `all` names the
+  command (`all: unknown argument: foo`), not `cmd_all`.
+- **A `--test-timeout` that is not longer than the duration is refused**
+  (IO-066). iperf2 prints a test's summary only when its `-t` window ends,
+  so `--duration 10 --test-timeout 5` killed every test before it reported:
+  every direction came back `NO_SUMMARY` and the run exited 0. It now stops
+  before anything runs with exit status 2, naming both settings. `run`
+  checks it against the duration `--for N` gives it (outside `rolling`).
+  `0` (no limit) and an unset timeout (duration + 30) work as before.
+- **The `--overlay-*` values are checked when any command starts** (IO-037).
+  `export-overlay` checked the format, run label and map itself, after it
+  had logged where it was writing, which in a `run` or `all` is after every
+  test; `--overlay-window` was not checked at all (a Python traceback). Now
+  `--overlay-window` (a whole number, 0 or more), `--overlay-line-rate` (1
+  or more), `--overlay-format` (`tsv` or `ndjson`) and `--overlay-run` (no
+  whitespace or `"`) are refused with the other settings, exit status 2,
+  before any host is contacted, and so is a `--overlay-map` naming no file
+  when an overlay was asked for (`export-overlay`, `--overlay`,
+  `IPERF_OVERLAY=1`). `export-overlay` with a bad format or run label now
+  exits 2, not 1.
+- **A server list that names a host twice, or two entries that would share
+  file names, is refused** (IO-038). A host listed twice was only warned
+  about, and the run then failed in `create-scripts`; `node:1` and `node_1`
+  (both `run_node_1_<run-id>.sh`) wrote over each other's scripts and logs
+  unnoticed. Every command that contacts hosts, and `gen`, now stops with
+  exit status 1 before contacting one, naming each such entry: `the same
+  entry more than once: 'host-a' (2 times)`, `entries that would share
+  file names: 'node:1', 'node_1' (both 'node_1' in file names)`.
+
+### Fixed
+
+- **`--help`, `--help-advanced` and `--version` work after a command**
+  (IO-031). They were handed to the command: `stop --help` stopped every
+  daemon, `start-servers --version` started them, and `run --help` was
+  refused as an unknown argument. Before a `--` they now print the help or
+  the version, contact no host and exit 0, wherever they are on the line.
+  After a `--` they are still the command's own arguments.
+- **`help`, `help-advanced` and `version` run whatever the settings hold**
+  (IO-034). A number out of range (`--port 70000`, `streams=four` in the
+  plan in the current directory) or a `--plan` naming no file stopped them,
+  so the help could not be read to fix it, and `IPERF_VERBOSITY=x` printed
+  `integer expression expected`. They now run and exit 0; `help-advanced`
+  shows the settings as they stand, with a `WARN` line for one every other
+  command would refuse and `(not found ...)` beside a missing plan. Every
+  other command still refuses them as before (exit 2; a missing named plan
+  exit 1).
+- **The `run` and `all` banner names `--keep-going` only when it was
+  given** (IO-032). `=== Running full pipeline (run-tests mode: parallel,
+  --keep-going)  ===` was printed, and kept in the run's
+  `orchestrator.log`, on every run, given or not.
+
+### Tests
+
+- `tests/test_help_and_dispatch.sh`: the help flags after a command (`stop
+  --help` stops nothing, `start-servers --version` starts nothing, `run
+  --help`, `check-servers --help-advanced`; `cleanup -- --help` is still
+  the command's), help and version with a bad number, a bad plan value and
+  a missing plan, and the commands that take no arguments refusing one
+  (IO-031, IO-034, IO-035).
+- `tests/test_plan_and_verbs.sh`: a plan with `mode=paralel` stops
+  `start` before any daemon, and `run`, `all`, `run-tests` and `gen`
+  refuse it naming `mode=`; `gen parallel` repairs it (IO-023).
+- `tests/test_cmd_all.sh`: the banner with and without `--keep-going`
+  (IO-032).
+- `tests/test_value_checks.sh` and its mutations: the overlay values are
+  refused at startup and a run with one contacts no host (8 new mutations,
+  and one for the values still accepted) (IO-037).
+  `tests/test_export_overlay.sh` expects exit 2 for a bad format and run
+  label, and checks a window and line rate still work.
+- `tests/test_create_scripts.sh`: a `--test-timeout` equal to or shorter
+  than the duration is refused (also against `run --for`), `0` and a longer
+  one are accepted (IO-066).
+- `tests/test_audit_fixes.sh`: a host listed twice and two entries sharing
+  file names are refused before any host is contacted (IO-038).
+- The tests that probed the number checks through `help` or
+  `help-advanced` (`test_audit_fixes.sh`, `test_extreme_values.sh`,
+  `test_flag_parsing.sh`, `test_helper_functions.sh`,
+  `test_misc_edge_cases.sh`, `test_env_vars.sh`) now probe them through
+  `hints`, which still refuses them. `test_plan_announce_mutations.sh`
+  follows the announcement's verbosity test, which now discards the
+  error of a non-number, and `test_run_tests_modes.sh` the new message for
+  an unknown word after `run-tests`.
+
 ## [3.2.0] - 2026-12-15
 
 The pivot, the heatmap, `results-summary` and `hints`, fixed (shared_tools

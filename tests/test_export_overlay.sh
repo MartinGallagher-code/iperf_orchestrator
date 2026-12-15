@@ -201,7 +201,8 @@ test_export_overlay_no_meta_omits_the_test_lines() {
 test_export_overlay_rejects_an_unknown_format() {
     write_csvs
     run_orch export-overlay --overlay-format xml
-    assert_status 1 "$RUN_RC" "an unknown format should fail" || return 1
+    # Refused at startup with the other values since IO-037, so exit 2.
+    assert_status 2 "$RUN_RC" "an unknown format should fail" || return 1
     assert_contains "$RUN_OUT" "expected 'tsv' or 'ndjson'" "and say what it wanted" || return 1
 }
 
@@ -734,7 +735,18 @@ test_export_overlay_namespaces_two_runs_for_comparison() {
     assert_contains "$before" "run=baseline" "--overlay-run labels the samples" || return 1
     # A label that would break a results line is refused, not written.
     run_orch export-overlay --overlay-run 'two words'
-    assert_status 1 "$RUN_RC" "a label with whitespace is refused" || return 1
+    assert_status 2 "$RUN_RC" "a label with whitespace is refused (at startup, IO-037)" || return 1
+}
+
+# Checked at startup now (IO-037); ordinary values still export as before.
+test_export_overlay_still_takes_a_window_and_a_line_rate() {
+    write_csvs
+    run_orch export-overlay --overlay-out "$TEST_TMPDIR/w.tsv" --overlay-window 600
+    assert_status 0 "$RUN_RC" "--overlay-window 600: $RUN_OUT" || return 1
+    assert_contains "$(cat "$TEST_TMPDIR/w.tsv")" "iperf_mbps_out	hostA	1000	peer=hostB" || return 1
+    run_orch export-overlay --overlay-out "$TEST_TMPDIR/l.tsv" --overlay-line-rate 25000
+    assert_status 0 "$RUN_RC" "--overlay-line-rate 25000: $RUN_OUT" || return 1
+    assert_contains "$(cat "$TEST_TMPDIR/l.tsv")" "iperf_line_util	hostA	4	peer=hostB" || return 1
 }
 
 test_export_overlay_window_keeps_only_recent_tests() {
@@ -804,6 +816,7 @@ run_test test_export_overlay_shows_hosts_that_never_reported
 run_test test_export_overlay_marks_a_host_that_never_answered_no_data
 run_test test_export_overlay_keeps_a_host_whose_own_tests_all_failed_tested
 run_test test_export_overlay_scales_absolutely_against_a_line_rate
+run_test test_export_overlay_still_takes_a_window_and_a_line_rate
 run_test test_export_overlay_totals_the_data_carried
 run_test test_export_overlay_measures_coverage_against_the_planned_peers
 run_test test_export_overlay_measures_a_pair_grid_against_its_own_plan

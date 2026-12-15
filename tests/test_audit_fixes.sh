@@ -6,7 +6,7 @@
 # refactor:
 #   #1 parallel_hosts users die on missing server list
 #   #2 invalid numeric flags rejected
-#   #3 duplicate hostnames trigger a warning at use-time
+#   #3 duplicate hostnames, and entries sharing file names, are refused (IO-038)
 #   #4 parse-csv direction detection (both-ephemeral, IP-prefix, SUM rows)
 #   #6 parse-cpu blanks per-core fields when no per-core rows
 #   #7 _run_parallel uses parallel arrays (avoids IPv6 truncation)
@@ -69,53 +69,81 @@ test_collect_results_dies_when_no_server_list() {
 # ---- #2: invalid numeric flags --------------------------------------------
 
 test_invalid_port_rejected() {
-    run_orch --port=notanumber help
+    run_orch --port=notanumber hints
     assert_status 2 "$RUN_RC" || return 1
     assert_contains "$RUN_OUT" "IPERF_PORT" || return 1
 }
 
 test_port_above_max_rejected() {
-    run_orch --port=99999 help
+    run_orch --port=99999 hints
     assert_status 2 "$RUN_RC" || return 1
     assert_contains "$RUN_OUT" "65535" || return 1
 }
 
 test_duration_zero_rejected() {
-    run_orch --duration=0 help
+    run_orch --duration=0 hints
     assert_status 2 "$RUN_RC" || return 1
     assert_contains "$RUN_OUT" "DURATION" || return 1
 }
 
 test_parallel_zero_rejected() {
-    run_orch --streams=0 help
+    run_orch --streams=0 hints
     assert_status 2 "$RUN_RC" || return 1
 }
 
 test_parallel_garbage_rejected() {
-    run_orch --streams=foo help
+    run_orch --streams=foo hints
     assert_status 2 "$RUN_RC" || return 1
 }
 
 test_start_delay_zero_is_allowed() {
-    run_orch --start-delay=0 help
+    run_orch --start-delay=0 hints
     assert_status 0 "$RUN_RC" || return 1
 }
 
 test_start_delay_garbage_rejected() {
-    run_orch --start-delay=hi help
+    run_orch --start-delay=hi hints
     assert_status 2 "$RUN_RC" || return 1
 }
 
 # ---- #3: duplicate hostnames ----------------------------------------------
 
-test_duplicates_trigger_warning_at_create_scripts() {
+# A host listed twice is refused before any host is contacted (IO-038).
+# 2.13.2 only warned: gen wrote the plan with it, start-servers started the
+# daemons, and the run failed later, in create-scripts, on a target count.
+test_duplicates_are_refused_before_any_host_is_contacted() {
     install_fake_ssh
-    write_server_list host-a host-b host-a host-c host-b >/dev/null
-    PATH="$FAKE_BIN:$PATH" run_orch create-scripts
-    # _validate_server_list warns but doesn't die; create-scripts proceeds.
-    assert_contains "$RUN_OUT" "duplicate" || return 1
-    assert_contains "$RUN_OUT" "host-a" || return 1
-    assert_contains "$RUN_OUT" "host-b" || return 1
+    write_server_list host-a host-b host-a >/dev/null
+    local cmd plan
+    for cmd in create-scripts check-servers gen; do
+        : > "$FAKE_SSH_LOG"
+        plan=(); [ "$cmd" = gen ] && plan=(--plan "$TEST_TMPDIR/new.conf")
+        PATH="$FAKE_BIN:$PATH" run_orch ${plan[@]+"${plan[@]}"} "$cmd"
+        assert_status 1 "$RUN_RC" "$cmd with host-a twice" || return 1
+        assert_contains "$RUN_OUT" "the same entry more than once: 'host-a' (2 times)" "$cmd" || return 1
+        assert_contains "$RUN_OUT" "No host was contacted." "$cmd" || return 1
+        [ ! -s "$FAKE_SSH_LOG" ] || { echo "$cmd contacted a host:" >&2; cat "$FAKE_SSH_LOG" >&2; return 1; }
+    done
+    [ ! -e "$TEST_TMPDIR/new.conf" ] || { echo "gen wrote a plan from the list" >&2; return 1; }
+    [ -z "$(find "$RESULTS_BASE" -name 'run_*.sh' 2>/dev/null)" ] || { echo "scripts were written" >&2; return 1; }
+}
+
+# node:1 and node_1 both get run_node_1_<run-id>.sh and share every log
+# name: 2.13.2 wrote the second script over the first, without a word.
+test_entries_that_would_share_file_names_are_refused() {
+    install_fake_ssh
+    write_server_list node:1 node_1 node2 >/dev/null
+    local cmd plan
+    for cmd in create-scripts check-servers gen; do
+        : > "$FAKE_SSH_LOG"
+        plan=(); [ "$cmd" = gen ] && plan=(--plan "$TEST_TMPDIR/new.conf")
+        PATH="$FAKE_BIN:$PATH" run_orch ${plan[@]+"${plan[@]}"} "$cmd"
+        assert_status 1 "$RUN_RC" "$cmd with node:1 and node_1" || return 1
+        assert_contains "$RUN_OUT" "entries that would share file names: 'node:1', 'node_1' (both 'node_1' in file names)" "$cmd" || return 1
+        [ ! -s "$FAKE_SSH_LOG" ] || { echo "$cmd contacted a host:" >&2; cat "$FAKE_SSH_LOG" >&2; return 1; }
+    done
+    [ ! -e "$TEST_TMPDIR/new.conf" ] || { echo "gen wrote a plan from the list" >&2; return 1; }
+    [ -z "$(find "$RESULTS_BASE" -name 'run_*.sh' 2>/dev/null)" ] || { echo "scripts were written" >&2; return 1; }
 }
 
 test_no_warning_for_unique_hosts() {
@@ -275,7 +303,8 @@ run_test test_parallel_zero_rejected
 run_test test_parallel_garbage_rejected
 run_test test_start_delay_zero_is_allowed
 run_test test_start_delay_garbage_rejected
-run_test test_duplicates_trigger_warning_at_create_scripts
+run_test test_duplicates_are_refused_before_any_host_is_contacted
+run_test test_entries_that_would_share_file_names_are_refused
 run_test test_no_warning_for_unique_hosts
 run_test test_parse_csv_both_ephemeral_ports
 run_test test_parse_csv_ip_prefix_addresses

@@ -50,7 +50,7 @@ PROG="${IPERF_ORCH_PROG:-$0}"
 
 # Reported by --version / the version subcommand. Keep in sync with the
 # version in pyproject.toml and iperf_orchestrator/__init__.py.
-ORCH_VERSION="3.2.0"
+ORCH_VERSION="3.3.0"
 # Copyright holder and license, mirroring the file header, LICENSE, and
 # pyproject.toml. --version prints these in the conventional GNU layout:
 # program + version on line 1 (so scripts can still parse it), then the
@@ -456,6 +456,18 @@ _flag_need() { [ -n "${2:-}" ] || _flag_die "flag $1 requires a value"; }
 
 _PARSED=()
 _saw_subcommand=0
+# -h/--help, --help-advanced and --version: before the command each is the
+# command, as always. After it, the request is kept here and the dispatcher
+# runs it instead of the command (IO-031), so `stop --help` prints the help
+# and stops nothing. The first one given wins.
+_HELP_REQ=""
+_help_asked() {
+    if [ "$_saw_subcommand" = "1" ]; then
+        [ -n "$_HELP_REQ" ] || _HELP_REQ="$1"
+    else
+        _PARSED+=("$1")
+    fi
+}
 while [ $# -gt 0 ]; do
     case "$1" in
         --port)          _flag_need "$1" "${2:-}"; IPERF_PORT="$2"; shift 2 ;;
@@ -535,9 +547,9 @@ while [ $# -gt 0 ]; do
         --verbose|-v)      IPERF_VERBOSITY=2; shift ;;
         --quiet|-q)        IPERF_VERBOSITY=0; shift ;;
         --)              shift; _PARSED+=("$@"); break ;;
-        -h|--help)       _PARSED+=("help"); shift ;;
-        --help-advanced) _PARSED+=("help-advanced"); shift ;;
-        --version)       _PARSED+=("version"); shift ;;
+        -h|--help)       _help_asked help; shift ;;
+        --help-advanced) _help_asked help-advanced; shift ;;
+        --version)       _help_asked version; shift ;;
         # Unknown flags before any subcommand are treated as typos and
         # rejected at the top level. Once a subcommand has been seen,
         # unknown flags get forwarded so subcommand-specific flags
@@ -566,24 +578,41 @@ _validate_uint() {
     esac
     [ "$val" -ge "$min" ] || _flag_die "$name must be >= $min (got $val)"
 }
-# A number from the plan is refused naming the plan's key and file too.
-_validate_uint "IPERF_SSH_JOBS / --ssh-jobs$(_plan_src IPERF_SSH_JOBS ssh_jobs)"           "$IPERF_SSH_JOBS"     1
-_validate_uint "IPERF_PORT / --port$(_plan_src IPERF_PORT port)"           "$IPERF_PORT"     1
-_validate_uint "IPERF_DURATION / --duration$(_plan_src IPERF_DURATION duration)"   "$IPERF_DURATION" 1
-_validate_uint "IPERF_STREAMS / --streams$(_plan_src IPERF_STREAMS streams)"   "$IPERF_STREAMS" 1
-_validate_uint "START_DELAY / --start-delay$(_plan_src START_DELAY start_delay)"   "$START_DELAY"    0
-_validate_uint "IPERF_TOTAL_TIME / --total-time$(_plan_src IPERF_TOTAL_TIME total_time)" "$IPERF_TOTAL_TIME" 1
-# Empty stays empty (auto: duration + 30); 0 explicitly disables the cap.
-[ -z "$IPERF_TEST_TIMEOUT" ] || _validate_uint "IPERF_TEST_TIMEOUT / --test-timeout" "$IPERF_TEST_TIMEOUT" 0
-_validate_uint "IPERF_HOST_FLOWS / --host-flows$(_plan_src IPERF_HOST_FLOWS host_flows)"           "$IPERF_HOST_FLOWS"      1
-_validate_uint "IPERF_VERBOSITY"               "$IPERF_VERBOSITY" 0
-[ "$IPERF_VERBOSITY" -le 2 ] || _flag_die "IPERF_VERBOSITY must be 0, 1, or 2 (got $IPERF_VERBOSITY)"
-# Sanity-warn (don't die) on suspicious --ssh-jobs values. Past ~256 you're
-# likely about to OOM the orchestrator host or saturate its FD table.
-if [ "$IPERF_SSH_JOBS" -gt 256 ]; then
-    echo "iperf-orchestrator: WARN: --ssh-jobs=$IPERF_SSH_JOBS is unusually high; ssh fan-out may exhaust file descriptors" >&2
-fi
-[ "$IPERF_PORT" -le 65535 ] || _flag_die "IPERF_PORT / --port$(_plan_src IPERF_PORT port) must be <= 65535 (got $IPERF_PORT)"
+# The number checks run from the dispatcher once the command is known
+# (IO-034): help, help-advanced, version and the bare banner run whatever is
+# set, as the other value checks below already let them. A number from the
+# plan is refused naming the plan's key and file too.
+_validate_numbers() {
+    _validate_uint "IPERF_SSH_JOBS / --ssh-jobs$(_plan_src IPERF_SSH_JOBS ssh_jobs)"           "$IPERF_SSH_JOBS"     1
+    _validate_uint "IPERF_PORT / --port$(_plan_src IPERF_PORT port)"           "$IPERF_PORT"     1
+    _validate_uint "IPERF_DURATION / --duration$(_plan_src IPERF_DURATION duration)"   "$IPERF_DURATION" 1
+    _validate_uint "IPERF_STREAMS / --streams$(_plan_src IPERF_STREAMS streams)"   "$IPERF_STREAMS" 1
+    _validate_uint "START_DELAY / --start-delay$(_plan_src START_DELAY start_delay)"   "$START_DELAY"    0
+    _validate_uint "IPERF_TOTAL_TIME / --total-time$(_plan_src IPERF_TOTAL_TIME total_time)" "$IPERF_TOTAL_TIME" 1
+    # Empty stays empty (auto: duration + 30); 0 explicitly disables the cap.
+    [ -z "$IPERF_TEST_TIMEOUT" ] || _validate_uint "IPERF_TEST_TIMEOUT / --test-timeout" "$IPERF_TEST_TIMEOUT" 0
+    _validate_uint "IPERF_HOST_FLOWS / --host-flows$(_plan_src IPERF_HOST_FLOWS host_flows)"           "$IPERF_HOST_FLOWS"      1
+    _validate_uint "IPERF_VERBOSITY"               "$IPERF_VERBOSITY" 0
+    [ "$IPERF_VERBOSITY" -le 2 ] || _flag_die "IPERF_VERBOSITY must be 0, 1, or 2 (got $IPERF_VERBOSITY)"
+    # Sanity-warn (don't die) on suspicious --ssh-jobs values. Past ~256 you're
+    # likely about to OOM the orchestrator host or saturate its FD table.
+    if [ "$IPERF_SSH_JOBS" -gt 256 ]; then
+        echo "iperf-orchestrator: WARN: --ssh-jobs=$IPERF_SSH_JOBS is unusually high; ssh fan-out may exhaust file descriptors" >&2
+    fi
+    [ "$IPERF_PORT" -le 65535 ] || _flag_die "IPERF_PORT / --port$(_plan_src IPERF_PORT port) must be <= 65535 (got $IPERF_PORT)"
+}
+
+# _check_test_timeout [DURATION_NAMES]: iperf2 prints a test's summary only
+# when its -t window ends, so a per-test limit that is not longer than the
+# duration kills every client before it reports: every direction comes back
+# NO_SUMMARY and the run still exits 0 (IO-066). 0 (no limit) and an unset
+# limit (duration + 30) are fine. After _validate_numbers; run calls it
+# itself, once --for has set the duration the run will use.
+_check_test_timeout() {
+    [ -n "$IPERF_TEST_TIMEOUT" ] && [ "$IPERF_TEST_TIMEOUT" -ne 0 ] || return 0
+    [ "$IPERF_TEST_TIMEOUT" -gt "$IPERF_DURATION" ] && return 0
+    _flag_die "IPERF_TEST_TIMEOUT / --test-timeout ($IPERF_TEST_TIMEOUT) must be longer than ${1:-IPERF_DURATION / --duration} ($IPERF_DURATION), or 0 for no limit: iperf2 prints a test's summary only when its -t ends, so this limit would kill every test before it reports. Nothing was run and no host was contacted."
+}
 
 #------------------------------------------------------------------------------
 # Values that can never be valid (shared_tools IO-002)
@@ -695,6 +724,40 @@ _validate_values() {
     _check_switch "--overlay-append / IPERF_OVERLAY_APPEND" "$IPERF_OVERLAY_APPEND"
     _check_switch "--overlay-reduce / IPERF_OVERLAY_REDUCE" "$IPERF_OVERLAY_REDUCE"
     _check_switch "--overlay-no-meta / IPERF_OVERLAY_META" "$IPERF_OVERLAY_META"
+    return 0
+}
+
+# _validate_overlay CMD: the --overlay-* values, checked with the others at
+# startup (IO-037), with exit 2 and before any host is contacted. Until then
+# export-overlay checked them itself, some after logging where it was
+# writing and --overlay-window not at all (a Python traceback), and in a run
+# that was the end of the round: the error came after every test had run.
+_validate_overlay() {
+    local LC_ALL=C run
+    [ -z "$IPERF_OVERLAY_WINDOW" ] \
+        || _validate_uint "IPERF_OVERLAY_WINDOW / --overlay-window" "$IPERF_OVERLAY_WINDOW" 0
+    [ -z "$IPERF_OVERLAY_LINE_RATE" ] \
+        || _validate_uint "IPERF_OVERLAY_LINE_RATE / --overlay-line-rate" "$IPERF_OVERLAY_LINE_RATE" 1
+    # Empty: the format follows --overlay-out's extension, always one of these.
+    case "$IPERF_OVERLAY_FORMAT" in
+        ''|tsv|ndjson) ;;
+        *) _value_refused "--overlay-format / IPERF_OVERLAY_FORMAT" "$IPERF_OVERLAY_FORMAT" \
+               "expected 'tsv' or 'ndjson'" ;;
+    esac
+    # The run= label goes onto every sample line, so what the export refuses
+    # is refused here: whitespace or '"' once the ends are trimmed.
+    run="${IPERF_OVERLAY_RUN#"${IPERF_OVERLAY_RUN%%[![:space:]]*}"}"
+    run="${run%"${run##*[![:space:]]}"}"
+    case "$run" in
+        *[[:blank:]$'\r\n'\"]*)
+            _value_refused "--overlay-run / IPERF_OVERLAY_RUN" "$IPERF_OVERLAY_RUN" \
+                "the label is written onto every sample line, so it can hold no whitespace or '\"'" ;;
+    esac
+    # A map naming no file, when an overlay was asked for.
+    if [ -n "$IPERF_OVERLAY_MAP" ] && [ ! -f "$IPERF_OVERLAY_MAP" ] \
+       && { [ "$IPERF_OVERLAY" = "1" ] || [ "${1:-}" = "export-overlay" ]; }; then
+        _flag_die "--overlay-map / IPERF_OVERLAY_MAP: no such file: $(_shown "$IPERF_OVERLAY_MAP"). Nothing was run and no host was contacted."
+    fi
     return 0
 }
 
@@ -1198,11 +1261,12 @@ pair_enabled() {
 # script is generated or any host is contacted: it must exist, and every
 # entry must be a host name or address (_host_ok), so a URL, a user@host,
 # two names on one line or a name with a quote in it is refused here
-# rather than failing at ssh (shared_tools IO-002). Duplicates only warn.
+# rather than failing at ssh (shared_tools IO-002). An entry listed twice,
+# or two that would share file names, is refused too (IO-038).
 _validate_server_list() {
     [ -n "$SERVER_LIST_FILE" ] && [ -f "$SERVER_LIST_FILE" ] \
         || die "no server list. Pass --servers <file> or set IPERF_SERVERS"
-    local hosts h bad=() dups
+    local hosts h bad=()
     hosts=$(read_servers)
     if [ "${_IPERF_NO_VALUE_CHECKS:-0}" != 1 ]; then
         while IFS= read -r h; do
@@ -1214,8 +1278,51 @@ _validate_server_list() {
             die "server list $(_cmt "$SERVER_LIST_FILE"): not a host name or address: $list ($_HOST_RULE). No host was contacted."
         fi
     fi
-    dups=$(printf '%s\n' "$hosts" | sort | uniq -d)
-    [ -z "$dups" ] || warn "server list has duplicate hostnames: $(echo $dups)"
+    # The same entry twice, or two entries that differ only where file
+    # names have '_' (_sanitize_host: node:1 and node_1 both get
+    # run_node_1_<run-id>.sh), would write over each other's run scripts and
+    # logs. 2.13.2 warned about the first, and the run failed later in
+    # create-scripts; it missed the second. Both are refused now, naming
+    # every such entry (IO-038).
+    local files key e n same list dup=() clash=() order=()
+    local -A first=() all=()
+    files=$(_sanitize_host "$hosts")
+    while IFS= read -r h && IFS= read -r key <&3; do
+        [ -n "$h" ] || continue
+        if [ -z "${first[$key]+x}" ]; then
+            first[$key]="$h"; all[$key]="$h"
+        else
+            [ "${all[$key]}" = "${first[$key]}" ] && order+=("$key")
+            all[$key]+=$'\n'"$h"
+        fi
+    done <<< "$hosts" 3<<< "$files"
+    for key in ${order[@]+"${order[@]}"}; do
+        n=0 same=1 list=""
+        while IFS= read -r e; do
+            n=$((n + 1))
+            [ "$e" = "${first[$key]}" ] || same=0
+            list+="${list:+, }$(_shown "$e")"
+        done <<< "${all[$key]}"
+        if [ "$same" = 1 ]; then
+            dup+=("$(_shown "${first[$key]}") ($n times)")
+        elif [ "$n" -eq 2 ]; then
+            clash+=("$list (both $(_shown "$key") in file names)")
+        else
+            clash+=("$list (all $(_shown "$key") in file names)")
+        fi
+    done
+    if [ "${#dup[@]}" -gt 0 ] || [ "${#clash[@]}" -gt 0 ]; then
+        local what="" i
+        if [ "${#dup[@]}" -gt 0 ]; then
+            what="the same entry more than once: ${dup[0]}"
+            for ((i = 1; i < ${#dup[@]}; i++)); do what+=", ${dup[$i]}"; done
+        fi
+        if [ "${#clash[@]}" -gt 0 ]; then
+            what+="${what:+; }entries that would share file names: ${clash[0]}"
+            for ((i = 1; i < ${#clash[@]}; i++)); do what+="; ${clash[$i]}"; done
+        fi
+        die "server list $(_cmt "$SERVER_LIST_FILE"): $what. List each host once; file names turn ':', '/', '[', ']', spaces and tabs into '_', so no two entries may differ only there. No host was contacted."
+    fi
 }
 
 #------------------------------------------------------------------------------
@@ -1694,7 +1801,9 @@ GLOBAL FLAGS (override env vars; both --flag value and --flag=value work):
     --test-timeout SECONDS     hard cap per iperf -c, enforced with coreutils
                                'timeout' on the remote host so a wedged client
                                can't stall the round (default: duration + 30;
-                               0 disables the cap)
+                               0 disables the cap). Must be longer than the
+                               duration, or every test is killed before it
+                               reports
     --single-server HOST       sequential-host mode only: run one all->one
                                round -- every other host tests against HOST at
                                once -- instead of the host-at-a-time sweep
@@ -1960,11 +2069,20 @@ CONFIG (env vars; CLI flags above take precedence, plan values yield):
     PYTHON_BIN=$PYTHON_BIN
 
 FILES:
-    Plan file:    ${PLAN_FILE:-(none; 'gen' writes ./$PLAN_FILE_DEFAULT)}
+    Plan file:    ${PLAN_FILE:-(none; 'gen' writes ./$PLAN_FILE_DEFAULT)}${_PLAN_MISSING:+ (not found: every command but gen, help and version stops on it)}
     Server list:  ${SERVER_LIST_FILE:-(unset)}
     Results base: $RESULTS_BASE
     Latest run:   $RESULTS_BASE/latest -> ...
 EOF
+    # help-advanced shows each setting as it stands, a refused one too, and
+    # says what every other command would refuse at startup (IO-034).
+    local refused
+    if ! refused=$( { _validate_numbers; _check_test_timeout; _validate_values; _validate_overlay; } 2>&1 >/dev/null ); then
+        refused="${refused##*$'\n'}"
+        refused="${refused#iperf-orchestrator: }"
+        refused="${refused% Nothing was run and no host was contacted.}"
+        warn "$refused -- every command but help, help-advanced and version stops on it (exit 2)"
+    fi
 }
 
 #------------------------------------------------------------------------------
@@ -2905,6 +3023,21 @@ _orchestrator_signal_cleanup() {
     exit 130
 }
 
+# _check_mode VERB MODE: refuse a run mode that is none of the four (IO-023).
+# One typed on the command line is refused as an unknown argument, so a bad
+# MODE here came from the plan's mode= or IPERF_MODE. gen, start, run, all
+# and run-tests check it after reading their own arguments, so a mode given
+# there still wins (`gen parallel` repairs the plan), and before they contact
+# any host.
+_check_mode() {
+    case "$2" in
+        parallel|sequential-host|sequential-pair|rolling) return 0 ;;
+    esac
+    local from="IPERF_MODE / mode= in the plan"
+    [ -n "$PLAN_FILE" ] && [ -f "$PLAN_FILE" ] && from+=" $(_plan_name)"
+    die "$1: unknown mode $(_shown "$2") from $from (expected parallel, sequential-host, sequential-pair or rolling). No host was contacted."
+}
+
 cmd_run_tests() {
     # --keep-going, or a caller's (all, start, run) own keep_going, lets
     # the round go ahead when distributing the scripts failed on a host.
@@ -2912,14 +3045,16 @@ cmd_run_tests() {
     for a in "$@"; do
         case "$a" in
             --keep-going) kg=1 ;;
-            *) [ -n "$mode" ] || mode="$a" ;;
+            # One mode at most, as with run and start; any other word is
+            # refused, not dropped (IO-035).
+            parallel|sequential-host|sequential-pair|rolling)
+                [ -z "$mode" ] || die "run-tests: unknown argument: $a (a mode was already given: $mode)"
+                mode="$a" ;;
+            *) die "run-tests: unknown argument: $a (expected a mode and/or --keep-going)" ;;
         esac
     done
     mode="${mode:-${IPERF_MODE:-parallel}}"
-    case "$mode" in
-        parallel|sequential-host|sequential-pair|rolling) ;;
-        *) die "unknown mode: $mode (expected parallel|sequential-host|sequential-pair|rolling)" ;;
-    esac
+    _check_mode run-tests "$mode"
     if [ -n "$IPERF_SINGLE_SERVER" ] && [ "$mode" != "sequential-host" ]; then
         die "--single-server only applies to sequential-host mode (got $mode)"
     fi
@@ -6144,9 +6279,10 @@ cmd_all() {
         case "$arg" in
             --keep-going)                              keep_going=1 ;;
             parallel|sequential-host|sequential-pair|rolling)  mode="$arg" ;;
-            *) die "cmd_all: unknown argument: $arg (expected mode and/or --keep-going)" ;;
+            *) die "${_IPERF_ORCH_VERB:-all}: unknown argument: $arg (expected mode and/or --keep-going)" ;;
         esac
     done
+    _check_mode "${_IPERF_ORCH_VERB:-all}" "$mode"
 
     # The pipeline ends by deleting REMOTE_DIR on every host: refuse one
     # that can never be the tool's own before anything starts (IO-004).
@@ -6168,7 +6304,11 @@ cmd_all() {
     _ensure_run_id
     _validate_server_list
 
-    log "=== Running full pipeline (run-tests mode: $mode${keep_going:+, --keep-going})  ==="
+    # keep_going is 0 or 1, never empty, so test it (IO-032): the banner
+    # and the run's orchestrator.log say --keep-going only when it was given.
+    local kg_note=""
+    [ "$keep_going" = "1" ] && kg_note=", --keep-going"
+    log "=== Running full pipeline (run-tests mode: $mode$kg_note)  ==="
     log "Run ID: $RUN_ID"
     log "Results dir: $RESULTS_DIR"
     log "At the end: delete REMOTE_DIR $(_cmt "$REMOTE_DIR") on every host$(_plan_origin) -- only the files this tool writes there, then the directory; anything else in it stops the delete."
@@ -6384,6 +6524,7 @@ cmd_gen() {
             *) die "gen: unknown argument: $a (expected a mode and/or --grid)" ;;
         esac
     done
+    _check_mode gen "$mode"
     _validate_server_list
 
     # If the input is already a grid (re-gen from a hand-edited plan),
@@ -6481,6 +6622,7 @@ cmd_start() {
         esac
     done
     [ -n "$mode" ] || mode="${IPERF_MODE:-parallel}"
+    _check_mode start "$mode"
     cmd_start_servers
     if [ ${#PARALLEL_FAILED[@]} -gt 0 ] && [ "$keep_going" != "1" ]; then
         die "start-servers had ${#PARALLEL_FAILED[@]} failure(s); fix the hosts or pass --keep-going"
@@ -6595,6 +6737,13 @@ cmd_run() {
             IPERF_DURATION="$for_secs"
         fi
     fi
+    # The test timeout against the duration this run will use (IO-066).
+    if [ -n "$for_secs" ] && [ "$mode" != "rolling" ]; then
+        _check_test_timeout "run --for"
+    else
+        _check_test_timeout
+    fi
+    _check_mode run "$mode"
     _IPERF_ORCH_VERB=run cmd_all "$mode" ${pass[@]+"${pass[@]}"}
     # A dry run has no results to summarise (IO-036).
     [ "${IPERF_DRY_RUN:-0}" = "1" ] || cmd_results_summary
@@ -6672,18 +6821,43 @@ EOF
 cmd="${1:-}"
 shift || true
 
+# -h/--help, --help-advanced or --version after the command (IO-031): run
+# that instead of the command, so asking for help never acts on a host.
+if [ -n "$_HELP_REQ" ]; then
+    case "$cmd" in
+        help|help-advanced|version) ;;
+        *) cmd="$_HELP_REQ"; set -- ;;
+    esac
+fi
+
+# A number that fails its check stops every command but help, help-advanced,
+# version and the bare banner, which run whatever is set (IO-034). Checked
+# first, as when these checks ran before the dispatcher.
+case "$cmd" in
+    ""|help|-h|--help|help-advanced|--help-advanced|version|--version) ;;
+    # run checks the test timeout itself, against the duration run --for
+    # gives it (IO-066).
+    run) _validate_numbers ;;
+    *) _validate_numbers; _check_test_timeout ;;
+esac
+
 # A plan named explicitly (--plan / $IPERF_PLAN) that doesn't exist is an
-# error for every command except `gen`, which is how the file gets created.
-if [ -n "${_PLAN_MISSING:-}" ] && [ "$cmd" != "gen" ]; then
-    die "plan file not found: $_PLAN_MISSING (run '$PROG gen' to create it)"
+# error for every command except `gen`, which is how the file gets created,
+# and help, help-advanced, version and the banner (IO-034).
+if [ -n "${_PLAN_MISSING:-}" ]; then
+    case "$cmd" in
+        gen|""|help|-h|--help|help-advanced|--help-advanced|version|--version) ;;
+        *) die "plan file not found: $_PLAN_MISSING (run '$PROG gen' to create it)" ;;
+    esac
 fi
 
 # A plan nobody named, picked up because ./iperf_plan.conf exists, is said
 # out loud (shared_tools IO-005): it sets every setting, remote_dir= and
 # ssh_user= included, and a directory can hold someone else's plan. On
-# stderr, so output piped elsewhere is unchanged; --quiet hides it.
+# stderr, so output piped elsewhere is unchanged; --quiet hides it. (For
+# help and version IPERF_VERBOSITY is unchecked, hence the 2>/dev/null.)
 if [ "$_PLAN_EXPLICIT" = 0 ] && [ -n "$PLAN_FILE" ] && [ -f "$PLAN_FILE" ] \
-   && [ "${IPERF_VERBOSITY:-1}" -ge 1 ]; then
+   && [ "${IPERF_VERBOSITY:-1}" -ge 1 ] 2>/dev/null; then
     case "$cmd" in
         ""|help|-h|--help|help-advanced|--help-advanced|version|--version) ;;
         *) echo "[$(ts)] Using plan $(_plan_name) from the current directory (--plan FILE or IPERF_PLAN picks another)" >&2 ;;
@@ -6695,6 +6869,22 @@ fi
 case "$cmd" in
     ""|help|-h|--help|help-advanced|--help-advanced|version|--version) ;;
     *) _validate_values ;;
+esac
+case "$cmd" in
+    ""|help|-h|--help|help-advanced|--help-advanced|version|--version) ;;
+    *) _validate_overlay "$cmd" ;;
+esac
+
+# A command that takes no arguments refuses any it is given (IO-035), before
+# it contacts a host or writes a file: `stop-servers node03` stopped the
+# daemon on every host, and a global flag misspelt after the command was
+# dropped unseen. help, help-advanced and version run whatever follows them.
+case "$cmd" in
+    summarize|stop|hints|check-iperf|check-servers|start-servers|\
+    create-scripts|distribute-scripts|collect-results|stop-servers|\
+    parse-csv|parse-cpu|make-pivot|make-heatmap|process|doctor|\
+    results-summary|export-overlay)
+        [ $# -eq 0 ] || die "$cmd: unknown argument: $1 ($cmd takes no arguments)" ;;
 esac
 
 case "$cmd" in

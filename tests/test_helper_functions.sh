@@ -131,18 +131,18 @@ test_build_host_idx_resets_on_repeated_calls() {
 
 test_validate_uint_accepts_decimal_zero_for_min_zero() {
     # START_DELAY allows 0 (sync without waiting).
-    run_orch --start-delay=0 help
+    run_orch --start-delay=0 hints
     assert_status 0 "$RUN_RC" || return 1
 }
 
 test_validate_uint_rejects_empty_string() {
     # `--port=` makes IPERF_PORT empty after the equals split.
-    run_orch --port= help
+    run_orch --port= hints
     assert_status 2 "$RUN_RC" "empty value should be rejected" || return 1
 }
 
 test_validate_uint_rejects_huge_garbage() {
-    run_orch --ssh-jobs=1abc help
+    run_orch --ssh-jobs=1abc hints
     assert_status 2 "$RUN_RC" "trailing garbage should be rejected" || return 1
 }
 
