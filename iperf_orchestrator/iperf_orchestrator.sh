@@ -50,7 +50,7 @@ PROG="${IPERF_ORCH_PROG:-$0}"
 
 # Reported by --version / the version subcommand. Keep in sync with the
 # version in pyproject.toml and iperf_orchestrator/__init__.py.
-ORCH_VERSION="2.14.0"
+ORCH_VERSION="2.15.0"
 # Copyright holder and license, mirroring the file header, LICENSE, and
 # pyproject.toml. --version prints these in the conventional GNU layout:
 # program + version on line 1 (so scripts can still parse it), then the
@@ -929,7 +929,7 @@ die()   { err "$*"; exit 1; }
 # Hostname sanitization
 #
 # Hostnames go into filenames at many places: run_<host>.sh, run_<host>.log,
-# iperf_test_<src>_to_<dst>.log, cpu_<host>.log, iperf_server_<host>.log,
+# iperf_test_<src>_to_<dst>.log, cpu_<host>.log, iperf_daemon_<host>_<port>.log,
 # iperf_run_<host>.status. Most names round-trip fine, but bracketed IPv6
 # (`[fe80::1]`) and rare hostnames containing `:` or `/` produce filenames
 # that confuse glob patterns and FAT/Windows-mounted shares. We replace
@@ -2500,6 +2500,11 @@ if [ \${#run_targets[@]} -gt 0 ]; then
                     fi
                     [ -z "\$err_tail" ] && err_tail="exit_status=\$rc"
                     echo "# exit_status: \$rc" >> "\$out"
+                    # Say so in the test log too: parse-csv puts it in the
+                    # row's error column (IO-065).
+                    if [ "\$rc" -eq 124 ] && [ -n "\$TIMEOUT_CMD" ]; then
+                        echo "# killed by test timeout after \${TEST_TIMEOUT}s" >> "\$out"
+                    fi
                     # Surface failure into the per-host SSH log (which is
                     # collected back as run_<host>.log) so the operator
                     # sees the inciting command without having to grep
@@ -2903,8 +2908,17 @@ _run_rolling() {
                     rc=\$?
                     if [ \"\$rc\" -ne 0 ] || grep -qE 'connect failed|Connection refused|Connection timed out|bind failed|No route to host|read failed|write failed' \"\$outfile\"; then
                         err_tail=\$(grep -E 'connect failed|Connection (refused|timed out)|bind failed|No route to host|read failed|write failed' \"\$outfile\" | head -n1)
+                        # coreutils timeout exits 124 when it had to kill the
+                        # client: say so here and in the test log, as the run
+                        # scripts do (IO-065).
+                        if [ -z \"\$err_tail\" ] && [ \"\$rc\" -eq 124 ] && [ -n \"\$TIMEOUT_CMD\" ]; then
+                            err_tail=\"killed by test timeout after ${test_timeout}s\"
+                        fi
                         [ -z \"\$err_tail\" ] && err_tail=\"exit_status=\$rc\"
                         echo \"# exit_status: \$rc\" >> \"\$outfile\"
+                        if [ \"\$rc\" -eq 124 ] && [ -n \"\$TIMEOUT_CMD\" ]; then
+                            echo \"# killed by test timeout after ${test_timeout}s\" >> \"\$outfile\"
+                        fi
                         echo \"[FAIL] $q_src -> \$target [\$conn_ip] seq=\$seq: \$err_tail\" >&2
                         echo \"       cmd: \$cmd\" >&2
                     fi
@@ -2989,8 +3003,11 @@ _worker_collect_results() {
     # collect is removed first, so only one built now can be fetched. After
     # the cd the tarball is named relative to REMOTE_DIR: with a relative
     # --remote-dir its full path would point one level too deep.
-    local hs rid tr_q
-    _sqin_to hs "$host_safe"; _sqin_to rid "$RUN_ID"
+    # The daemon log is per host and port, not per run: start-servers
+    # appends to it, so it comes back whole (IO-062).
+    local hs rid tr_q dlog dl_q
+    dlog="$(_daemon_base "$host").log"
+    _sqin_to hs "$host_safe"; _sqin_to rid "$RUN_ID"; _sqin_to dl_q "$dlog"
     _sqin_to tr_q "_results_${host_safe}_${RUN_ID}.tar.gz"
     local rc=0
     ssh_run "$host" "
@@ -3003,7 +3020,7 @@ _worker_collect_results() {
             for _iof in iperf_test_*.log; do
                 [ -f \"\$_iof\" ] && _iorunlog \"\$_iof\" && printf '%s\\n' \"\$_iof\"
             done
-            ls 'iperf_server_${hs}_${rid}.log' 2>/dev/null || true
+            ls '$dl_q' 2>/dev/null || true
             ls 'iperf_run_${hs}_${rid}.status' 2>/dev/null || true
             ls 'cpu_${hs}_${rid}.log' 2>/dev/null || true
         } > \"\$listfile\"
@@ -3030,37 +3047,42 @@ _worker_collect_results() {
         return 1
     fi
 
-    local client_count
-    client_count=$(tar -tzf "$tarball_local" 2>/dev/null | grep -c '^iperf_test_' || true)
     # Don't gate on tar's exit code -- it returns 1 on harmless warnings
     # (e.g. clock skew between hosts producing future-dated timestamps)
     # but the files are still extracted. Surface any tar output verbatim.
     #
     # The tarball comes from the host, so it is unpacked into a scratch
     # directory first, and only what a run writes is moved into the
-    # results: regular files named like a test log, server log, status or
+    # results: regular files named like a test log, daemon log, status or
     # cpu file. A symlink (parse-csv would read whatever it points at), a
     # directory, or a file such as iperf_pivot.txt stays behind.
     local tarout xdir
     xdir=$(mktemp -d "$RESULTS_DIR/.extract-XXXXXX") || { warn "  $host: mktemp failed"; return 1; }
     tarout=$(tar -xzf "$tarball_local" -C "$xdir" 2>&1)
-    # A host's server log, status and cpu files carry its own name; test
+    # A host's daemon log, status and cpu files carry its own name; test
     # logs may be any host's (on a shared REMOTE_DIR every host lists them
-    # all), but only this run's: _iorunlog (IO-009).
-    local xf xbase keep skipped=0
+    # all), but only this run's: _iorunlog (IO-009). What is kept is counted
+    # for the -v line.
+    local xf xbase keep skipped=0 n_client=0 got_daemon="" got_cpu="" got_status=""
     eval "$(_run_log_pred)"
     for xf in "$xdir"/* "$xdir"/.[!.]* "$xdir"/..?*; do
         [ -e "$xf" ] || [ -L "$xf" ] || continue
         xbase=${xf##*/}
         keep=0
         case "$xbase" in
-            "iperf_server_${host_safe}_${RUN_ID}.log"|"iperf_run_${host_safe}_${RUN_ID}.status"|"cpu_${host_safe}_${RUN_ID}.log")
+            "$dlog"|"iperf_run_${host_safe}_${RUN_ID}.status"|"cpu_${host_safe}_${RUN_ID}.log")
                 keep=1 ;;
             iperf_test_*)
                 _iorunlog "$xbase" && keep=1 ;;
         esac
         if [ "$keep" = 1 ] && [ -f "$xf" ] && [ ! -L "$xf" ]; then
             mv -f -- "$xf" "$RESULTS_DIR/$xbase"
+            case "$xbase" in
+                iperf_test_*) n_client=$((n_client + 1)) ;;
+                "$dlog") got_daemon=", daemon log" ;;
+                cpu_*) got_cpu=", CPU log" ;;
+                *) got_status=", status" ;;
+            esac
             continue
         fi
         skipped=$((skipped + 1))
@@ -3068,11 +3090,13 @@ _worker_collect_results() {
     rm -rf -- "$xdir"
     [ "$skipped" -eq 0 ] \
         || warn "  $host: ignored $skipped unexpected tarball member(s); only regular log, status and cpu files are kept"
+    # Say what actually came back (IO-062).
+    local got="$n_client client logs$got_daemon$got_cpu$got_status"
     if [ -n "$tarout" ]; then
         # tar warnings (e.g. clock skew) are noise but worth keeping at -v.
-        vlog "  $host: $client_count client logs + server log + status (tar: $tarout)"
+        vlog "  $host: $got (tar: $tarout)"
     else
-        vlog "  $host: $client_count client logs + server log + status"
+        vlog "  $host: $got"
     fi
     rm -f "$tarball_local"
     ssh_run "$host" "rm -f $(_shq "$tarball_remote")" 2>/dev/null || true
@@ -3134,6 +3158,17 @@ cmd_cleanup() {
 }
 
 #------------------------------------------------------------------------------
+# _host_list_label: the host list parse-csv and parse-cpu keep rows for, as
+# their messages name it (IO-048): "the plan (./iperf_plan.conf)" when the
+# plan carries it, else "the server list (<file>)".
+_host_list_label() {
+    if [ -n "${_PLAN_GAVE_IPERF_SERVERS+x}" ] && [ "$SERVER_LIST_FILE" = "$_PLAN_GAVE_IPERF_SERVERS" ]; then
+        printf 'the plan (%s)' "$(_plan_name)"
+    else
+        printf 'the server list (%s)' "$(_cmt "$SERVER_LIST_FILE")"
+    fi
+}
+
 cmd_parse_csv() {
     _resolve_existing_run
     local csv="$RESULTS_DIR/iperf_results.csv"
@@ -3143,18 +3178,21 @@ cmd_parse_csv() {
     # If a server list is reachable, build a filter: only keep rows
     # whose pair_a/pair_b are both in the active list. Lets users
     # comment hosts out of servers.txt to drop them from the analysis
-    # without re-running the test.
-    local active_list=""
+    # without re-running the test. The label names the list in the
+    # message about what it left out (IO-048).
+    local active_list="" list_label=""
     if [ -n "$SERVER_LIST_FILE" ] && [ -f "$SERVER_LIST_FILE" ]; then
         active_list=$(read_servers | tr '\n' ',')
+        list_label=$(_host_list_label)
     fi
 
-    "$PYTHON_BIN" - "$RESULTS_DIR" "$csv" "$active_list" <<'PYEOF'
+    "$PYTHON_BIN" - "$RESULTS_DIR" "$csv" "$active_list" "$list_label" <<'PYEOF'
 import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]  # PY_NO_CWD (IO-010)
 import os, sys, csv, glob
 
 results_dir, out_csv = sys.argv[1], sys.argv[2]
 active = set(h for h in (sys.argv[3] if len(sys.argv) > 3 else "").split(",") if h)
+list_label = (sys.argv[4] if len(sys.argv) > 4 else "") or "the server list"
 
 # Each iperf2 --full-duplex log has the structure:
 #
@@ -3222,10 +3260,12 @@ def make_blank_row(pair_a, pair_b, src, dst, base, status, error="", header=None
         "src_port": "", "dst_port": "",
         "pair_a": pair_a, "pair_b": pair_b,
         "filename": base, "error": error,
+        "test_start": h.get("test_start", ""),
     }
 
 rows = []
-for path in sorted(glob.glob(os.path.join(results_dir, "iperf_test_*.log"))):
+logs = sorted(glob.glob(os.path.join(results_dir, "iperf_test_*.log")))
+for path in logs:
     base = os.path.basename(path)
 
     try:
@@ -3238,6 +3278,7 @@ for path in sorted(glob.glob(os.path.join(results_dir, "iperf_test_*.log"))):
     lines = raw.splitlines()
     header = {}
     csv_lines = []
+    killed, exit_status, cap = "", "", ""
     for line in lines:
         if line.startswith("#"):
             header.update(parse_header(line))
@@ -3248,6 +3289,16 @@ for path in sorted(glob.glob(os.path.join(results_dir, "iperf_test_*.log"))):
             words = line.split()
             if words[:2] == ["#", "cmd:"] and "-b" in words[:-1]:
                 header.setdefault("bandwidth", words[words.index("-b") + 1])
+            # A test the per-test cap killed (IO-065): the run script says
+            # "# killed by test timeout after Ns"; 2.13.2 and earlier wrote
+            # only "# exit_status: 124" under "# cmd: timeout Ns iperf ...".
+            note = line.lstrip("#").strip()
+            if note.startswith("killed by test timeout"):
+                killed = note[:200]
+            elif note.startswith("exit_status:"):
+                exit_status = note[len("exit_status:"):].strip()
+            elif note.startswith("cmd: timeout "):
+                cap = (note.split() + ["", "", ""])[2]
             continue
         if not line.strip():
             continue
@@ -3298,15 +3349,23 @@ for path in sorted(glob.glob(os.path.join(results_dir, "iperf_test_*.log"))):
             err_text = line.strip()[:200]
             break
 
+    if not killed and exit_status == "124" and cap:
+        killed = "killed by test timeout after " + cap
+
     summaries = find_summary_rows(csv_lines, duration)
     if not summaries:
+        # The header still says what the test was asked to do and when it
+        # started, so a failure can be placed in time (IO-049). A test the
+        # cap killed says so first: that is why it has no summary.
         rows.append(make_blank_row(pair_a, pair_b, pair_a, pair_b, base,
                                    "NO_SUMMARY",
-                                   err_text or "No full-duration summary line found"))
+                                   killed or err_text or "No full-duration summary line found",
+                                   header))
         if full_duplex:
             rows.append(make_blank_row(pair_a, pair_b, pair_b, pair_a, base,
                                        "NO_SUMMARY",
-                                       err_text or "No full-duration summary line found"))
+                                       killed or err_text or "No full-duration summary line found",
+                                       header))
         continue
 
     # Direction detection. In --full-duplex CSV iperf2 emits, per
@@ -3455,16 +3514,32 @@ for path in sorted(glob.glob(os.path.join(results_dir, "iperf_test_*.log"))):
 # Filter against the current server list, if one was supplied. Drops
 # rows whose pair_a or pair_b is not in the active set, so commented
 # hosts in servers.txt disappear from the analysis automatically.
+# NO_HEADER and READ_ERROR rows name no host, so the list cannot rule
+# them out: they stay, and count as failures (IO-048).
+left_out = 0
 if active:
-    before = len(rows)
-    rows = [r for r in rows if r["pair_a"] in active and r["pair_b"] in active]
-    dropped = before - len(rows)
-    if dropped:
-        print(f"Filtered {dropped} row(s) for hosts not in current servers.txt",
+    def _listed(r):
+        return (r["status"] in ("NO_HEADER", "READ_ERROR")
+                or (r["pair_a"] in active and r["pair_b"] in active))
+    dropped = [r for r in rows if not _listed(r)]
+    rows = [r for r in rows if _listed(r)]
+    left_out = len(dropped)
+    if left_out:
+        hosts = sorted(set(h for r in dropped for h in (r["pair_a"], r["pair_b"])
+                           if h not in active))
+        shown = ", ".join(hosts[:10])
+        if len(hosts) > 10:
+            shown += f" and {len(hosts) - 10} more"
+        print(f"Left out {left_out} row(s) for host(s) not in {list_label}: {shown}",
               file=sys.stderr)
 
 if not rows:
-    print("No log files found", file=sys.stderr)
+    if logs:
+        print(f"{list_label[:1].upper()}{list_label[1:]} left no rows: every row "
+              f"from the {len(logs)} log file(s) names a host not in it; nothing written",
+              file=sys.stderr)
+    else:
+        print("No log files found", file=sys.stderr)
     sys.exit(1)
 
 # test_start is appended last so no existing column position shifts. It
@@ -3479,13 +3554,16 @@ cols = ["timestamp","source","target","status","protocol","duration_s",
         "src_port","dst_port","pair_a","pair_b","filename","error",
         "test_start","bandwidth"]
 
+# Lines end in LF alone, like every other file the tool writes; csv's
+# default is CRLF (IO-059). Readers take either.
 with open(out_csv, "w", newline="") as f:
-    w = csv.DictWriter(f, fieldnames=cols)
+    w = csv.DictWriter(f, fieldnames=cols, lineterminator="\n")
     w.writeheader()
     w.writerows(rows)
 
 ok = sum(1 for r in rows if r["status"] == "OK")
-print(f"Wrote {len(rows)} rows ({ok} OK) from {len(set(r['filename'] for r in rows))} log files to {out_csv}")
+also = f", {left_out} left out" if left_out else ""
+print(f"Wrote {len(rows)} rows ({ok} OK{also}) from {len(logs)} log files to {out_csv}")
 PYEOF
     local rc=$?
     [ "$rc" -eq 0 ] || return "$rc"
@@ -3521,17 +3599,20 @@ cmd_parse_cpu() {
         return 0
     fi
 
-    local active_list=""
+    local active_list="" list_label=""
     if [ -n "$SERVER_LIST_FILE" ] && [ -f "$SERVER_LIST_FILE" ]; then
         active_list=$(read_servers | tr '\n' ',')
+        list_label=$(_host_list_label)
     fi
 
-    "$PYTHON_BIN" - "$RESULTS_DIR" "$cpu_csv" "$active_list" <<'PYEOF'
+    "$PYTHON_BIN" - "$RESULTS_DIR" "$cpu_csv" "$active_list" "$list_label" "$RUN_ID" <<'PYEOF'
 import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]  # PY_NO_CWD (IO-010)
 import os, sys, csv, glob, re
 
 results_dir, out_csv = sys.argv[1], sys.argv[2]
 active = set(h for h in (sys.argv[3] if len(sys.argv) > 3 else "").split(",") if h)
+list_label = (sys.argv[4] if len(sys.argv) > 4 else "") or "the server list"
+run_id = sys.argv[5] if len(sys.argv) > 5 else ""
 
 def parse_mpstat(path):
     """Parse `mpstat -P ALL 1 N` output. Returns dict of summary stats or
@@ -3755,10 +3836,14 @@ rows = []
 for path in sorted(glob.glob(os.path.join(results_dir, "cpu_*.log"))):
     base = os.path.basename(path)
     # Prefer the embedded `# host=` header (round-trips IPv6 names
-    # correctly); fall back to the filename for older logs.
+    # correctly); fall back to the filename for a log without one (emptied,
+    # or cut before its first line). The name is cpu_<host>_<run-id>.log:
+    # take the run id off too (IO-064). A sanitized name stays sanitized.
     host = host_from_header(path)
     if not host:
         host = base[len("cpu_"):-len(".log")]
+        if run_id and host.endswith("_" + run_id) and len(host) > len(run_id) + 1:
+            host = host[:-len(run_id) - 1]
 
     summary = parse_mpstat(path) or parse_proc_stat_fallback(path)
     if summary is None:
@@ -3769,16 +3854,22 @@ for path in sorted(glob.glob(os.path.join(results_dir, "cpu_*.log"))):
     summary["filename"] = base
     rows.append(summary)
 
-# Filter against the current server list, if one was supplied.
+# Filter against the current server list, if one was supplied. The
+# message names the hosts and the list, as parse-csv's does (IO-048).
 if active:
-    before = len(rows)
+    dropped = sorted(r["host"] for r in rows if r["host"] not in active)
     rows = [r for r in rows if r["host"] in active]
-    dropped = before - len(rows)
     if dropped:
-        print(f"Filtered {dropped} host(s) not in current servers.txt", file=sys.stderr)
+        shown = ", ".join(dropped[:10])
+        if len(dropped) > 10:
+            shown += f" and {len(dropped) - 10} more"
+        print(f"Left out {len(dropped)} host(s) not in {list_label}: {shown}",
+              file=sys.stderr)
 
+# Lines end in LF alone, like every other file the tool writes; csv's
+# default is CRLF (IO-059). Readers take either.
 with open(out_csv, "w", newline="") as f:
-    w = csv.DictWriter(f, fieldnames=cols)
+    w = csv.DictWriter(f, fieldnames=cols, lineterminator="\n")
     w.writeheader()
     w.writerows(rows)
 
@@ -3940,6 +4031,10 @@ acc = defaultdict(lambda: defaultdict(list))   # (start_epoch|None, duration, mb
 with open(in_csv) as f:
     for row in csv.DictReader(f):
         s, t = row["source"], row["target"]
+        # A NO_HEADER or READ_ERROR row names no host (IO-048): it has no
+        # cell to go in, and would add a blank-named row and column.
+        if not s or not t:
+            continue
         sources.add(s); targets.add(t)
         attempts[s][t] += 1
         v = row.get("mbps") or ""
@@ -4187,6 +4282,9 @@ def _cell_value(samples):
 with open(in_csv) as f:
     for row in csv.DictReader(f):
         s, t = row["source"], row["target"]
+        # A row that names no host has no cell (IO-048).
+        if not s or not t:
+            continue
         sources.add(s); targets.add(t)
         v = row.get("mbps") or ""
         try:

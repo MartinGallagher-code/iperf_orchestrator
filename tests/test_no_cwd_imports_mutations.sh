@@ -20,11 +20,11 @@ source "$DIR/test_helper.bash"
 
 MUTATIONS=$(cat <<'TABLE'
 ### test_parse_csv_ignores_modules_in_cwd
---- "$PYTHON_BIN" - "$RESULTS_DIR" "$csv" "$active_list" <<'PYEOF'\n{GUARD}\n
-+++ "$PYTHON_BIN" - "$RESULTS_DIR" "$csv" "$active_list" <<'PYEOF'\n
+--- "$PYTHON_BIN" - "$RESULTS_DIR" "$csv" "$active_list" "$list_label" <<'PYEOF'\n{GUARD}\n
++++ "$PYTHON_BIN" - "$RESULTS_DIR" "$csv" "$active_list" "$list_label" <<'PYEOF'\n
 ### test_parse_cpu_ignores_modules_in_cwd
---- "$PYTHON_BIN" - "$RESULTS_DIR" "$cpu_csv" "$active_list" <<'PYEOF'\n{GUARD}\n
-+++ "$PYTHON_BIN" - "$RESULTS_DIR" "$cpu_csv" "$active_list" <<'PYEOF'\n
+--- "$PYTHON_BIN" - "$RESULTS_DIR" "$cpu_csv" "$active_list" "$list_label" "$RUN_ID" <<'PYEOF'\n{GUARD}\n
++++ "$PYTHON_BIN" - "$RESULTS_DIR" "$cpu_csv" "$active_list" "$list_label" "$RUN_ID" <<'PYEOF'\n
 ### test_make_pivot_ignores_modules_in_cwd
 --- "$meta_run_at" "$meta_mode" "$meta_n_hosts" <<'PYEOF'\n{GUARD}\n
 +++ "$meta_run_at" "$meta_mode" "$meta_n_hosts" <<'PYEOF'\n
@@ -44,8 +44,8 @@ MUTATIONS=$(cat <<'TABLE'
 --- "$PYTHON_BIN" - "$csv" "$cpu_csv" "$PROG" <<'PYEOF'
 +++ "$PYTHON_BIN" -I - "$csv" "$cpu_csv" "$PROG" <<'PYEOF'
 ### test_every_heredoc_starts_with_the_guard
---- "$PYTHON_BIN" - "$RESULTS_DIR" "$csv" "$active_list" <<'PYEOF'\n{GUARD}\n
-+++ "$PYTHON_BIN" - "$RESULTS_DIR" "$csv" "$active_list" <<'PYEOF'\n
+--- "$PYTHON_BIN" - "$RESULTS_DIR" "$csv" "$active_list" "$list_label" <<'PYEOF'\n{GUARD}\n
++++ "$PYTHON_BIN" - "$RESULTS_DIR" "$csv" "$active_list" "$list_label" <<'PYEOF'\n
 TABLE
 )
 export MUTATIONS

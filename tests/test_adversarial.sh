@@ -543,16 +543,18 @@ test_backtick_in_a_gbk_locale_stays_literal() {
 }
 
 # A compromised host's tarball may hold any test log of this run (on a
-# shared REMOTE_DIR each host lists them all), but its own server log,
-# status and cpu files only, and nothing of another run.
-test_collect_keeps_only_this_hosts_cpu_status_and_server_files() {
+# shared REMOTE_DIR each host lists them all), but its own daemon log,
+# status and cpu files only, and nothing of another run. (The daemon log
+# replaced a server log nothing wrote in IO-062; the rule carries over.)
+test_collect_keeps_only_this_hosts_cpu_status_and_daemon_files() {
     sandbox_two_hosts h1 h2
     mkdir -p "$REMOTE_DIR" && echo ok > "$REMOTE_DIR/iperf_test_h1_to_h2_$IPERF_RUN_ID.log"
     local craft="$TEST_TMPDIR/craft"; mkdir -p "$craft"
     echo good   > "$craft/iperf_test_h1_to_h2_$IPERF_RUN_ID.log"
+    echo good   > "$craft/iperf_daemon_h1_5001.log"
     echo forged > "$craft/cpu_h2_$IPERF_RUN_ID.log"
     echo forged > "$craft/iperf_run_h2_$IPERF_RUN_ID.status"
-    echo forged > "$craft/iperf_server_h2_$IPERF_RUN_ID.log"
+    echo forged > "$craft/iperf_daemon_h2_5001.log"
     echo forged > "$craft/iperf_test_h2_to_h1_otherrun.log"
     tar -czf "$TEST_TMPDIR/evil.tar.gz" -C "$craft" .
     cat > "$SANDBOX_BIN/tar" <<SHIM
@@ -565,8 +567,9 @@ SHIM
     orch collect-results
     local rd="$RESULTS_BASE/$IPERF_RUN_ID" f
     [ -f "$rd/iperf_test_h1_to_h2_$IPERF_RUN_ID.log" ] || { echo "the test log was not kept" >&2; return 1; }
+    [ -f "$rd/iperf_daemon_h1_5001.log" ] || { echo "h1's own daemon log was not kept" >&2; return 1; }
     for f in "cpu_h2_$IPERF_RUN_ID.log" "iperf_run_h2_$IPERF_RUN_ID.status" \
-             "iperf_server_h2_$IPERF_RUN_ID.log" iperf_test_h2_to_h1_otherrun.log; do
+             iperf_daemon_h2_5001.log iperf_test_h2_to_h1_otherrun.log; do
         [ ! -e "$rd/$f" ] || { echo "h1's tarball planted $f" >&2; return 1; }
     done
 }
@@ -1153,7 +1156,7 @@ ADV_TESTS=(
     test_trailing_newline_in_remote_dir_is_kept
     test_quoting_holds_under_bash_4_2_rules
     test_backtick_in_a_gbk_locale_stays_literal
-    test_collect_keeps_only_this_hosts_cpu_status_and_server_files
+    test_collect_keeps_only_this_hosts_cpu_status_and_daemon_files
     test_relative_remote_dir_collects
     test_sigterm_during_collect_in_all_still_stops_daemons
     test_dry_run_shows_the_real_transport

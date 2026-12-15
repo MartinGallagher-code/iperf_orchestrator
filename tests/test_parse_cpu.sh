@@ -222,21 +222,59 @@ Linux 5.15.0-100-generic (legacy-host)   01/01/2026  _x86_64_    (4 CPU)
 EOF
     run_orch parse-cpu
     assert_status 0 "$RUN_RC" || return 1
-    # Filename-derived host = whole basename minus prefix/suffix; with
-    # run-id in the filename this becomes "legacy-host_<run-id>".
-    # Match the row by substring rather than exact host name.
+    # The host is the file name without cpu_, the _<run-id> and .log,
+    # exactly (IO-064: 2.13.2 kept the run id, "legacy-host_<run-id>").
     local v
-    v=$(python3 -c "
-import csv
-for r in csv.DictReader(open('$rd/cpu_summary.csv')):
-    if 'legacy-host' in r['host']:
-        print(r['source']); break
-")
-    assert_eq "mpstat" "$v" "filename-derived host should still parse" || return 1
+    v=$(cpu_cell "$rd/cpu_summary.csv" legacy-host source)
+    assert_eq "mpstat" "$v" "filename-derived host should be legacy-host exactly" || return 1
 }
 
+# IO-064: a CPU log emptied (by a full disk, say) has no "# host=" line. Its
+# PARSE_ERROR row is credited to the host in its file name, without the run
+# id, so the server list keeps it; 2.13.2 named it h1_<run-id> and the list
+# dropped it.
+test_parse_cpu_keeps_an_empty_logs_row_under_its_host() {
+    local rd; rd=$(prep_results_dir)
+    : > "$rd/cpu_h1_${IPERF_RUN_ID}.log"
+    write_mpstat_log "$rd/cpu_h2_${IPERF_RUN_ID}.log" h2
+    write_server_list h1 h2 >/dev/null
+    run_orch parse-cpu
+    assert_status 0 "$RUN_RC" || return 1
+    assert_eq "PARSE_ERROR" "$(cpu_cell "$rd/cpu_summary.csv" h1 source)" "h1's row is kept, as h1" || return 1
+    assert_not_contains "$RUN_OUT" "Filtered" "nothing is filtered" || return 1
+    assert_not_contains "$RUN_OUT" "Left out" "nothing is left out" || return 1
+}
+
+# IO-059: csv's default line ending is CRLF, which left a '\r' on every
+# row's last field (filename).
+test_parse_cpu_writes_lf_line_endings() {
+    local rd; rd=$(prep_results_dir)
+    write_mpstat_log "$rd/cpu_host-a_${IPERF_RUN_ID}.log"
+    run_orch parse-cpu
+    assert_status 0 "$RUN_RC" || return 1
+    local n_cr
+    n_cr=$(grep -c $'\r' "$rd/cpu_summary.csv")
+    assert_eq "0" "$n_cr" "cpu_summary.csv should have no carriage returns" || return 1
+}
+
+# IO-048: the host list's message names the hosts it left out and the list,
+# as parse-csv's does, not "Filtered N host(s) not in current servers.txt".
+test_parse_cpu_names_the_hosts_the_list_left_out() {
+    local rd; rd=$(prep_results_dir)
+    write_mpstat_log "$rd/cpu_host-a_${IPERF_RUN_ID}.log" host-a
+    write_proc_stat_log "$rd/cpu_host-b_${IPERF_RUN_ID}.log" host-b
+    write_server_list host-a >/dev/null
+    run_orch parse-cpu
+    assert_status 0 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "Left out 1 host(s) not in the server list ($IPERF_SERVERS): host-b" || return 1
+    assert_eq "" "$(cpu_cell "$rd/cpu_summary.csv" host-b source)" "host-b is left out" || return 1
+}
+
+run_test test_parse_cpu_writes_lf_line_endings
+run_test test_parse_cpu_names_the_hosts_the_list_left_out
 run_test test_parse_cpu_prints_ranked_table
 run_test test_parse_cpu_prefers_host_header_over_filename
 run_test test_parse_cpu_falls_back_to_filename_without_header
+run_test test_parse_cpu_keeps_an_empty_logs_row_under_its_host
 
 report_tests

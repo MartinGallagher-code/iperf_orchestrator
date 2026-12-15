@@ -461,8 +461,14 @@ Every iperf client is additionally wrapped in a hard per-test time limit
 the send window, but a client that cannot connect or wedges on a dead peer
 would otherwise stall the whole round. The default cap is `--duration` + 30
 seconds; `--test-timeout SECONDS` overrides it, and `--test-timeout 0`
-disables the cap. A test killed by the cap is reported as a `FAIL` with
-`killed by test timeout` in its log.
+disables the cap. A test killed by the cap has `# killed by test timeout
+after Ns` in its own test log, in every mode, and its row in
+`iperf_results.csv` is a `NO_SUMMARY` with `killed by test timeout after Ns`
+in the `error` column (and so in the overlays' `err=`). The sender's `[FAIL]`
+line in `logs/run_<host>.log` (`logs/rolling_<host>.log` in `rolling`) says
+the same. 2.13.2 and earlier said it only in the run scripts' `[FAIL]` line
+(`rolling`'s said `exit_status=124`), and the test log had just
+`# exit_status: 124`, which `parse-csv` now reads the same way.
 
 <!-- docs:end -->
 ---
@@ -546,11 +552,33 @@ Columns appear in this order:
 | test_start | epoch seconds the run script stamped just before launching iperf; how `make-pivot` and the overlays tell concurrent flows from repeated probes |
 | bandwidth | the `-b` rate the test asked iperf2 for, as written (`2g`, `1000M`), from the `# cmd:` line of its log; empty without `--bandwidth`. `export-overlay` scores `iperf_achieved` against it |
 
+A row for a test that failed (`NO_SUMMARY`, `DIRECTION_MISSING`) carries
+what its log's header says, as an `OK` row does: `duration_s`,
+`parallel_streams`, `bind_iface`, `bind_ip` and `test_start`, so a refused or
+timed-out test can be placed in time. 2.13.2 and earlier left them empty on a
+`NO_SUMMARY` row, and `test_start` on a `DIRECTION_MISSING` row. Only
+`NO_HEADER` and `READ_ERROR` rows, whose log has no header to read, leave them
+empty.
+
+With a server list or plan in force, `parse-csv` keeps only the rows whose
+two hosts are both in it, so a host commented out of the list drops out of the
+analysis without a re-run. It says on stderr how many rows it left out, for
+which hosts and which list (`Left out 14 row(s) for host(s) not in the plan
+(./iperf_plan.conf): node05`), and its `Wrote` line counts every log it read
+and the rows left out. `NO_HEADER` and `READ_ERROR` rows name no host, so the
+list cannot rule them out: they are kept, and `results-summary` counts them
+as failures; `make-pivot` and `make-heatmap` leave them out, as they have no
+cell. When the list leaves no row at all, `parse-csv` says so, writes nothing
+and exits 1. 2.13.2 and earlier dropped `NO_HEADER` and `READ_ERROR` rows
+under a list, blamed `servers.txt` whichever list was in force, counted only
+the logs that still had a row, and said "No log files found" when the list
+left nothing.
+
 ### `cpu_summary.csv` (one row per host)
 
 | Column | Meaning |
 |---|---|
-| host | from the cpu log filename |
+| host | from the log's `# host=` line; for a log without one (emptied, or cut before its first line), the host in its file name `cpu_<host>_<run-id>.log`, in its sanitized form (2.13.2 and earlier kept the `_<run-id>` on it) |
 | source | `mpstat` or `proc_stat` (which parser handled it) |
 | n_cpus | core count (mpstat only) |
 | peak_total_pct | max box-wide `100 - %idle` across samples |
@@ -563,7 +591,14 @@ Columns appear in this order:
 | filename | the CPU log the row was parsed from |
 
 A CPU log that cannot be parsed still gets a row, with `source` set to
-`PARSE_ERROR` and the other measurements blank.
+`PARSE_ERROR` and the other measurements blank. With a server list or plan in
+force, `parse-cpu` keeps only the hosts in it, and names the ones it left out
+and the list, as `parse-csv` does.
+
+Both files end each line with a line feed alone. 2.13.2 and earlier ended
+them with a carriage return and a line feed, so a script reading the last
+column (`test_start`, `filename`) got a stray `\r`; `make-pivot`,
+`make-heatmap`, `results-summary` and `export-overlay` read either.
 
 ### Heatmap reading
 - **Rows = source** (sender direction)
@@ -810,9 +845,13 @@ start:
 ./iperf-orchestrator.sh export-overlay --overlay-window 600   # the last 10 minutes
 ```
 
-Rows with no `test_start` cannot be placed in time, so they are kept rather
-than dropped, and the file header records the window and how many earlier
-tests it left out.
+Failed tests carry their `test_start` too, so the window leaves out an old
+failure as it does an old measurement, and a host's `iperf_ok_pct` and `FAIL`
+samples describe the window, not the whole run. Rows with no `test_start` (a
+log with no header, or a failure in a CSV written by 2.13.2 or earlier, where
+failures had none) cannot be placed in time, so they are kept rather than
+dropped. The file header records the window and how many earlier tests it left
+out.
 
 ### Export options
 
@@ -895,7 +934,7 @@ If another user already holds `/tmp/iperf_orchestrator` on a host, that host now
 
 Since 2.13.0 the tool stops only the iperf daemons it started, and makes sure the ones it starts are listening:
 
-- **`start-servers`** starts `iperf -p PORT -s` on each host (with `-B` for `--server-bind`), in the background with hang-ups ignored so that it outlives the ssh session, as `-D` did. It records the daemon's pid in `REMOTE_DIR/iperf_daemon_<host>_<port>.pid`, and what the daemon prints goes to the `.log` beside it. Then it waits up to 5 seconds for that pid to hold a listening socket on the port. It looks with `ss -ltnp`; without `ss`, through `/proc/net/tcp`; with neither, it settles for no bind error in the daemon's log after a second. If the daemon is not listening, `start-servers` stops it and fails for that host, quoting the log's last line. Before 2.13.0 it ran `iperf -s -D`, which detaches before it binds: on a port someone else held, it printed "Running Iperf Server as a daemon", exited 0, and the daemon was gone a moment later. A daemon of the tool's own already listening on the port is left as it is.
+- **`start-servers`** starts `iperf -p PORT -s` on each host (with `-B` for `--server-bind`), in the background with hang-ups ignored so that it outlives the ssh session, as `-D` did. It records the daemon's pid in `REMOTE_DIR/iperf_daemon_<host>_<port>.pid`, and what the daemon prints goes to the `.log` beside it. Then it waits up to 5 seconds for that pid to hold a listening socket on the port. It looks with `ss -ltnp`; without `ss`, through `/proc/net/tcp`; with neither, it settles for no bind error in the daemon's log after a second. If the daemon is not listening, `start-servers` stops it and fails for that host, quoting the log's last line. Before 2.13.0 it ran `iperf -s -D`, which detaches before it binds: on a port someone else held, it printed "Running Iperf Server as a daemon", exited 0, and the daemon was gone a moment later. A daemon of the tool's own already listening on the port is left as it is. `collect-results` brings each host's daemon log (`iperf_daemon_<host>_<port>.log`, for the port in force) back into the run directory, whole and under its own name: it is per host and port, not per run, and every daemon started on that port appends to it, so it holds earlier runs' lines too. 2.13.2 and earlier never fetched it; they looked instead for an `iperf_server_<host>_<run-id>.log` that nothing writes, and the `-v` line said "server log" whatever came back. That line now names what each host's tarball brought back (client logs, daemon log, CPU log, status).
 - **`stop-servers`** (and so `stop`, `clean`, `all`, `run` and an interrupted run) reads that pid file. It stops the pid only while that pid is still `iperf -p PORT`, which it checks through `/proc`, or `ps` without it. A daemon that is already gone, or a pid that now belongs to something else, only loses its pid file. Before 2.13.0 it ran `pkill -f '^iperf -p PORT '`, which also killed any iperf daemon on that port that someone else had started. A host with neither `/proc` nor `ps` fails rather than guesses. `pkill` and `pgrep` are no longer needed.
 - **`check-servers`** (and the Daemons part of `status`) reports `RUNNING pid N: …` only for that daemon on `--port`. Before 2.13.0 it reported any iperf process at all, on any port.
 - A host without `ip` is told so when `--server-bind` or `--bind` needs it, instead of being told that the pattern matched no interface.
@@ -906,7 +945,7 @@ The pid file lives in `REMOTE_DIR` and is named after the port, so a `stop-serve
 
 Every value the orchestrator puts into a command a host runs — host names, `--remote-dir`, `--run-id`, `--bind` / `--server-bind`, the `-b` / `-l` / `-w` / `-M` values, and the same settings from a plan file — is quoted so it arrives as the literal value it is. A quote, `;`, `$(...)`, a backtick or a newline in one is part of the value, never a second command. (Before 2.6.4 they were pasted in unquoted, and any of those ran on every host.) Since 2.11.0 a value that can never be valid is also refused before any host is contacted (**Values that are refused**, below); the quoting stays, for a `--bind` pattern, which is not checked, and for anything a host itself prints. A value made only of ordinary characters is sent exactly as before, and an iperf value with spaces in it is still split into words, as it always was. This holds with bash 4.2 to 5.2 on the orchestrator and on the hosts, and in multibyte locales such as GBK. A remote path that holds characters a shell would read (`$`, quotes, spaces, …) is copied over `ssh` + `cat` instead of `scp`, because `scp` before OpenSSH 9.0 hands the remote path to the remote shell.
 
-The SSH destination always comes after `--`, so an `--ssh-user` that starts with `-` cannot be read by `ssh` as an option. `collect-results` keeps only regular files from each host's tarball: this run's test logs, and that host's own server log, status and CPU files. Anything else in it (a symlink, a directory, another host's CPU file, a file such as `iperf_pivot.txt`) is left out, with a warning. A tarball left in `REMOTE_DIR` by an earlier collect is deleted before a new one is built, so it is never fetched again.
+The SSH destination always comes after `--`, so an `--ssh-user` that starts with `-` cannot be read by `ssh` as an option. `collect-results` keeps only regular files from each host's tarball: this run's test logs, and that host's own daemon log, status and CPU files. Anything else in it (a symlink, a directory, another host's CPU file, a file such as `iperf_pivot.txt`) is left out, with a warning. A tarball left in `REMOTE_DIR` by an earlier collect is deleted before a new one is built, so it is never fetched again.
 
 ### Values that are refused
 

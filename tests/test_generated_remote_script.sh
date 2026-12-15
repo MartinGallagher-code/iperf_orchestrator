@@ -247,6 +247,47 @@ test_generated_script_writes_status_file() {
     }
 }
 
+# IO-065: a test killed by the per-test cap says so in its own test log, in
+# every mode, and so in the CSV's error column; the rolling loop's [FAIL]
+# line says so as the run scripts' does. Before, only the run scripts'
+# [FAIL] line (in logs/run_<host>.log) said it, and rolling said
+# "exit_status=124". Run on the sandbox ssh, whose iperf -c hangs here.
+test_killed_by_test_timeout_is_in_each_test_log() {
+    install_sandbox_ssh
+    write_server_list h1 h2 >/dev/null
+    export SANDBOX_IPERF_SECONDS=6
+    PATH="$FAKE_BIN:$PATH" run_orch --run-id hang --start-delay 0 --duration 1 --test-timeout 2 run-tests parallel
+    assert_status 0 "$RUN_RC" "parallel round: $RUN_OUT" || return 1
+    PATH="$FAKE_BIN:$PATH" run_orch --run-id hangroll --duration 1 --total-time 3 --test-timeout 2 run-tests rolling
+    assert_status 0 "$RUN_RC" "rolling round: $RUN_OUT" || return 1
+    unset SANDBOX_IPERF_SECONDS
+    local rid f n
+    for rid in hang hangroll; do
+        n=0
+        for f in "$REMOTE_DIR"/iperf_test_*_"$rid".log; do
+            [ -f "$f" ] || continue
+            n=$((n + 1))
+            grep -q '^# killed by test timeout after 2s$' "$f" || {
+                echo "$f does not say the test timeout killed it:" >&2; cat "$f" >&2; return 1; }
+        done
+        [ "$n" -ge 2 ] || { echo "$rid: expected a test log per host, found $n" >&2; return 1; }
+    done
+    assert_contains "$(cat "$RESULTS_BASE/hangroll/logs/rolling_h1.log")" \
+        "seq=1: killed by test timeout after 2s" "the rolling [FAIL] line" || return 1
+    # And parse-csv carries it into the error column.
+    PATH="$FAKE_BIN:$PATH" run_orch --run-id hang collect-results
+    PATH="$FAKE_BIN:$PATH" run_orch --run-id hang parse-csv
+    assert_status 0 "$RUN_RC" "parse-csv: $RUN_OUT" || return 1
+    local errors
+    errors=$(python3 -c '
+import csv, sys
+for r in csv.DictReader(open(sys.argv[1])):
+    print(r["status"] + ":" + r["error"])
+' "$RESULTS_BASE/hang/iperf_results.csv" | sort -u)
+    assert_eq "NO_SUMMARY:killed by test timeout after 2s" "$errors" "the CSV says why" || return 1
+}
+
+run_test test_killed_by_test_timeout_is_in_each_test_log
 run_test test_generated_script_executes_iperf_for_each_target
 run_test test_generated_script_writes_pair_header_into_log
 run_test test_generated_script_falls_back_to_proc_stat_when_mpstat_missing
