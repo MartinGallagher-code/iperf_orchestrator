@@ -115,41 +115,99 @@ _plan_default() {
     fi
 }
 
+# _plan_key_var KEY: the variable a plan key sets, in _PKV; false, with
+# _PKV empty, for a key the plan does not know.
+_plan_key_var() {
+    case "$1" in
+        mode)        _PKV=IPERF_MODE ;;
+        port)        _PKV=IPERF_PORT ;;
+        duration)    _PKV=IPERF_DURATION ;;
+        streams)     _PKV=IPERF_STREAMS ;;
+        host_flows)  _PKV=IPERF_HOST_FLOWS ;;
+        total_time)  _PKV=IPERF_TOTAL_TIME ;;
+        bandwidth)   _PKV=IPERF_BANDWIDTH ;;
+        length)      _PKV=IPERF_LENGTH ;;
+        window)      _PKV=IPERF_WINDOW ;;
+        mss)         _PKV=IPERF_MSS ;;
+        no_nagle)    _PKV=IPERF_NO_NAGLE ;;
+        bind)        _PKV=IPERF_BIND ;;
+        server_bind) _PKV=IPERF_SERVER_BIND ;;
+        ssh_user)    _PKV=SSH_USER ;;
+        remote_dir)  _PKV=REMOTE_DIR ;;
+        ssh_jobs)    _PKV=IPERF_SSH_JOBS ;;
+        start_delay) _PKV=START_DELAY ;;
+        output)      _PKV=RESULTS_BASE ;;
+        *)           _PKV=""; return 1 ;;
+    esac
+}
+
+# _plan_settings_words WORD...: true when the words of a '#' line make it
+# a settings line: at least one word, and every word key=value, where the
+# key is letters, digits and '_' and the value may be empty ('bandwidth='
+# is how gen writes an unset value). Any other '#' line is a comment.
+_plan_settings_words() {
+    local LC_ALL=C w
+    [ $# -gt 0 ] || return 1
+    for w in "$@"; do
+        case "$w" in *=*) ;; *) return 1 ;; esac
+        case "${w%%=*}" in ''|[!A-Za-z_]*|*[!A-Za-z0-9_]*) return 1 ;; esac
+    done
+    return 0
+}
+
+# _plan_warn LINE TEXT: a warning about line LINE of the plan, said as the
+# plan is read: before warn() is defined and --quiet is read (a warning
+# shows under --quiet anyway).
+_plan_warn() { echo "iperf-orchestrator: WARN: the plan $(_plan_name), line $1: $2" >&2; }
+
+# Settings are read from settings lines only (_plan_settings_words), so a
+# note such as '# node02 moved to port=5003 last week' sets nothing; a
+# known key=value word in such a line is reported instead. An unknown key
+# is reported and passed over, and a key given twice is reported and its
+# later value used: a line added at the end of a plan is meant to change
+# it (shared_tools IO-025). A key with an empty value sets nothing.
 _load_plan_settings() {
-    local f="$1" line tok key val
+    local f="$1" line w key n=0
+    local -a words=() order=()
+    local -A pval=() pline=()
     while IFS= read -r line || [ -n "$line" ]; do
+        n=$((n + 1))
         case "$line" in '#'*) ;; *) continue ;; esac
-        # Settings tokens are whitespace-separated key=value pairs inside
-        # comment lines. Values are whitespace-free by construction (gen
-        # refuses to write anything else). set -f: a value like 'bind=10.*'
-        # must not glob against the cwd while the line is word-split.
-        set -f
-        for tok in ${line#\#}; do
-            case "$tok" in *=?*) ;; *) continue ;; esac
-            key="${tok%%=*}"; val="${tok#*=}"
-            case "$key" in
-                mode)        _plan_default IPERF_MODE        "$val" ;;
-                port)        _plan_default IPERF_PORT        "$val" ;;
-                duration)    _plan_default IPERF_DURATION    "$val" ;;
-                streams)     _plan_default IPERF_STREAMS     "$val" ;;
-                host_flows)  _plan_default IPERF_HOST_FLOWS  "$val" ;;
-                total_time)  _plan_default IPERF_TOTAL_TIME  "$val" ;;
-                bandwidth)   _plan_default IPERF_BANDWIDTH   "$val" ;;
-                length)      _plan_default IPERF_LENGTH      "$val" ;;
-                window)      _plan_default IPERF_WINDOW      "$val" ;;
-                mss)         _plan_default IPERF_MSS         "$val" ;;
-                no_nagle)    _plan_default IPERF_NO_NAGLE    "$val" ;;
-                bind)        _plan_default IPERF_BIND        "$val" ;;
-                server_bind) _plan_default IPERF_SERVER_BIND "$val" ;;
-                ssh_user)    _plan_default SSH_USER          "$val" ;;
-                remote_dir)  _plan_default REMOTE_DIR        "$val" ;;
-                ssh_jobs)    _plan_default IPERF_SSH_JOBS    "$val" ;;
-                start_delay) _plan_default START_DELAY       "$val" ;;
-                output)      _plan_default RESULTS_BASE      "$val" ;;
-            esac
+        # read -a splits the line into words without globbing, so a value
+        # like 'bind=10.*' is not matched against the cwd. Values are
+        # whitespace-free by construction (gen refuses to write anything
+        # else).
+        read -r -a words <<< "${line#\#}"
+        if ! _plan_settings_words ${words[@]+"${words[@]}"}; then
+            for w in ${words[@]+"${words[@]}"}; do
+                case "$w" in *=*) ;; *) continue ;; esac
+                if _plan_key_var "${w%%=*}"; then
+                    _plan_warn "$n" "${w%%=*}= is not read, because the line holds other words too (a settings line holds only key=value words): $(_cmt "$line")"
+                    break
+                fi
+            done
+            continue
+        fi
+        for w in "${words[@]}"; do
+            key="${w%%=*}"
+            if ! _plan_key_var "$key"; then
+                _plan_warn "$n" "unknown key $key= (ignored)"
+                continue
+            fi
+            if [ -n "${pline[$key]+x}" ]; then
+                _plan_warn "$n" "$key= was already given on line ${pline[$key]}; the value on line $n ('${w#*=}') is used"
+            else
+                order+=("$key")
+            fi
+            pval[$key]="${w#*=}"
+            pline[$key]="$n"
         done
-        set +f
     done < "$f"
+    for key in ${order[@]+"${order[@]}"}; do
+        [ -n "${pval[$key]}" ] || continue
+        _plan_key_var "$key"
+        _plan_default "$_PKV" "${pval[$key]}"
+    done
     # The plan doubles as the server list when it carries host lines and
     # nothing else picked one (--servers / IPERF_SERVERS still win).
     if grep -qE '^[^#[:space:]]' "$f"; then

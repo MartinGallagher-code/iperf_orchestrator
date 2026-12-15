@@ -198,12 +198,13 @@ test_zsh_completion_offers_every_long_flag() {
 }
 
 test_readme_documents_every_plan_key() {
-    # Every key _load_plan_settings accepts must be findable as `key=` in
-    # the README, or it is a setting nobody can discover.
+    # Every key the plan reader knows (_plan_key_var's table, since IO-025)
+    # must be findable as `key=` in the README, or it is a setting nobody
+    # can discover.
     local keys k missing=()
-    keys=$(sed -n '/^_load_plan_settings()/,/^}/p' "$ORCH" \
-        | grep -oE '^[[:space:]]+[a-z_]+\)[[:space:]]+_plan_default' \
-        | grep -oE '[a-z_]+' | grep -v '^_plan_default$')
+    keys=$(sed -n '/^_plan_key_var()/,/^}/p' "$ORCH" \
+        | grep -oE '^[[:space:]]+[a-z_]+\)[[:space:]]+_PKV=' \
+        | grep -oE '^[[:space:]]+[a-z_]+' | sed 's/^[[:space:]]*//')
     [ -n "$keys" ] || { echo "could not extract plan keys from script" >&2; return 1; }
     while IFS= read -r k; do
         grep -qE "(^|[^a-z_])${k}=" "$REPO_ROOT/README.md" || missing+=("$k")

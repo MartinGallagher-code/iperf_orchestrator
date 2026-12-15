@@ -229,8 +229,17 @@ reproducible from one artifact and no flag needs repeating:
 10.0.0.12
 ```
 
-Hosts are plain lines (the plan doubles as the server list); settings ride
-in the `key=value` tokens. Edit either by hand and just re-run. Precedence
+Hosts are plain lines (the plan doubles as the server list); settings are
+the `#` lines made only of `key=value` words (a `key=` with nothing after it
+counts, and sets nothing). Any other `#` line is a comment, so a note such as
+`# node02 moved to port=5003 last week` sets nothing; since a known key in it
+looks like a setting, the tool warns that it is not read. A key the tool does
+not know (a misspelling such as `duraton=60`, or a per-run choice with no
+plan key) is reported with its line, and a key given twice is reported with
+both lines, the later value being the one used, so a line added at the end
+of the plan changes it. Up to 2.13.2 every `key=value` word of every `#`
+line was read, unknown keys were passed over in silence and the first of
+two values was used. Edit either by hand and just re-run. Precedence
 is `CLI flag > env var > plan file > built-in default`, so a one-off
 `--duration 60` still wins without touching the plan, and re-running `gen`
 preserves any setting you don't override.

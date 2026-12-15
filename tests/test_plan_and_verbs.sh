@@ -122,6 +122,71 @@ test_plan_mode_key_sets_default_run_mode() {
     assert_contains "$RUN_OUT" "Mode: rolling" "plan mode= should drive run-tests" || return 1
 }
 
+# ---- what the plan reader takes as a setting (IO-025) ----------------------
+
+# run_plan ARGS...: the orchestrator with the plan's own hosts (as
+# run_orch_noenv), stdout in RUN_OUT and stderr in RUN_ERR.
+run_plan() {
+    RUN_OUT="$(env -u IPERF_SERVERS bash "$ORCH" "$@" 2>"$TEST_TMPDIR/stderr")"
+    RUN_RC=$?
+    RUN_ERR="$(cat "$TEST_TMPDIR/stderr")"
+}
+
+# A key the tool does not know is reported, with its line and the plan.
+test_plan_unknown_key_is_reported() {
+    write_server_list h1 h2 >/dev/null
+    run_orch gen
+    echo "# duraton=60" >> iperf_plan.conf
+    local n; n=$(wc -l < iperf_plan.conf)
+    run_plan -q help-advanced
+    assert_contains "$RUN_ERR" "WARN: the plan ./iperf_plan.conf, line $n: unknown key duraton= (ignored)" || return 1
+    assert_contains "$RUN_OUT" "IPERF_DURATION=10" || return 1
+}
+
+# A note that holds a key=value word among other words is a comment: it
+# sets nothing, and the word is reported.
+test_plan_note_holding_a_setting_is_not_read() {
+    write_server_list h1 h2 >/dev/null
+    run_orch gen
+    sed -i '1i # node02 moved to port=5003 last week' iperf_plan.conf
+    run_plan -q help-advanced
+    assert_contains "$RUN_OUT" "IPERF_PORT=5001" "the note must not set the port" || return 1
+    assert_contains "$RUN_ERR" "WARN: the plan ./iperf_plan.conf, line 1: port= is not read" || return 1
+    assert_contains "$RUN_ERR" "# node02 moved to port=5003 last week" || return 1
+}
+
+# A key given twice is reported, naming both lines, and the later value is
+# the one used: a line added at the end of a plan changes it.
+test_plan_key_given_twice_takes_the_later_value() {
+    write_server_list h1 h2 >/dev/null
+    run_orch gen
+    local first; first=$(grep -n '^# port=' iperf_plan.conf | cut -d: -f1)
+    echo "# duration=60" >> iperf_plan.conf
+    local n; n=$(wc -l < iperf_plan.conf)
+    run_plan -q help-advanced
+    assert_contains "$RUN_OUT" "IPERF_DURATION=60" "the later value wins" || return 1
+    assert_contains "$RUN_ERR" "line $n: duration= was already given on line $first; the value on line $n ('60') is used" || return 1
+}
+
+# Every plan gen writes loads with nothing on stderr but the announcement.
+test_plans_from_gen_load_without_warnings() {
+    write_server_list h1 h2 h3 >/dev/null
+    local args
+    for args in "" "--grid" "rolling --grid"; do
+        rm -f iperf_plan.conf
+        # shellcheck disable=SC2086
+        run_orch --bandwidth 1g --bind eth0 gen $args
+        assert_status 0 "$RUN_RC" "gen $args: $RUN_OUT" || return 1
+        run_plan hints
+        assert_status 0 "$RUN_RC" "$RUN_ERR" || return 1
+        assert_eq "1" "$(printf '%s\n' "$RUN_ERR" | grep -c .)" "gen $args: stderr: $RUN_ERR" || return 1
+        assert_contains "$RUN_ERR" "Using plan ./iperf_plan.conf from the current directory" || return 1
+        # And again after gen has rewritten its own plan.
+        run_plan gen $args
+        assert_not_contains "$RUN_ERR" "WARN" "re-gen $args" || return 1
+    done
+}
+
 # ---- the verbs (function-level, via sourced stubs) -------------------------
 
 test_start_runs_servers_then_tests_in_order() {
@@ -302,6 +367,10 @@ run_test test_regenerating_preserves_unoverridden_settings
 run_test test_explicit_missing_plan_dies_for_non_gen_commands
 run_test test_gen_may_name_a_plan_that_does_not_exist_yet
 run_test test_plan_mode_key_sets_default_run_mode
+run_test test_plan_unknown_key_is_reported
+run_test test_plan_note_holding_a_setting_is_not_read
+run_test test_plan_key_given_twice_takes_the_later_value
+run_test test_plans_from_gen_load_without_warnings
 run_test test_start_runs_servers_then_tests_in_order
 run_test test_start_mode_defaults_to_plan_mode
 run_test test_start_dies_when_daemons_fail_without_keep_going
