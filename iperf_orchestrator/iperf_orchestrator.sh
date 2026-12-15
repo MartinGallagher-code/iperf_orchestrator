@@ -1528,7 +1528,18 @@ parallel_hosts() {
     done
     # Only this fan-out's workers: a bare `wait` would also wait for any
     # other background job of the caller's, such as a test round's ssh.
-    wait "${pids[@]}"
+    # (A worker that `wait -n || wait` above already reaped is "not a
+    # child" here: nothing to wait for, and nothing to say.)
+    wait "${pids[@]}" 2>/dev/null
+    # A signal with a trap ends a wait at once (a second Ctrl-C while the
+    # interrupt handler is stopping the hosts, IO-041): wait again for any
+    # worker still running, so its result is in before it is read.
+    local p
+    for p in "${pids[@]}"; do
+        while kill -0 "$p" 2>/dev/null; do
+            wait "$p" 2>/dev/null; [ $? -eq 127 ] && break    # not ours
+        done
+    done
 
     for ((i=0; i<n; i++)); do
         [ -s "$tmpdir/$i.trace" ] && cat "$tmpdir/$i.trace" >&3
@@ -3123,11 +3134,13 @@ _worker_stop_run() {
     ssh_run "$host" "$s"
 }
 
-# Signal handler: on Ctrl-C or SIGTERM during run-tests / cmd_all, stop
-# this run's work on every host (_worker_stop_run), then the iperf daemons
-# we spawned, so nothing lingers. Both steps are idempotent and parallel.
+# Signal handler: on Ctrl-C or SIGTERM during start, run-tests or cmd_all,
+# stop this run's work on every host (_worker_stop_run), then the iperf
+# daemons we spawned, so nothing lingers. Both steps are idempotent and
+# parallel. A second Ctrl-C or SIGTERM does not cut them short (IO-041):
+# it only says that the stop is still going on.
 _orchestrator_signal_cleanup() {
-    trap - INT TERM
+    trap '_orchestrator_signal_again' INT TERM
     trap - EXIT
     warn "interrupted; stopping this run and the iperf servers on all hosts"
     _orchestrator_stop_all
@@ -3145,9 +3158,15 @@ _orchestrator_signal_cleanup() {
 _orchestrator_exit_cleanup() {
     local rc=$?
     trap - EXIT
+    trap '_orchestrator_signal_again' INT TERM
     warn "the run stopped with an error (exit status $rc); stopping this run and the iperf servers on all hosts before exiting (the files on the hosts stay)"
     _orchestrator_stop_all
     exit "$rc"
+}
+
+# Ctrl-C or SIGTERM while a handler above is stopping things.
+_orchestrator_signal_again() {
+    warn "still stopping this run and the iperf servers on all hosts: this ends once every host has answered, or ssh has given up on it (after ConnectTimeout, 10 s by default). SIGKILL (kill -9) ends it at once and leaves running whatever it has not stopped yet."
 }
 
 # --single-server can only be used by a sequential-host round, against a
@@ -6894,6 +6913,12 @@ cmd_start() {
     [ -n "$mode" ] || mode="${IPERF_MODE:-parallel}"
     _check_mode start "$mode"
     _check_single_server "$mode"
+    # Ctrl-C or SIGTERM from here on stops the daemons as well (IO-041),
+    # not only once run-tests has begun. Cleared at the end only if set
+    # here: start leaves its daemons running when it finishes.
+    local start_trap=1
+    [ -n "$(trap -p INT)" ] && start_trap=0
+    trap '_orchestrator_signal_cleanup' INT TERM   # before start-servers
     cmd_start_servers
     # start leaves its daemons up for the next verb, and so does a start
     # that stops here: a second start uses the ones already listening.
@@ -6901,6 +6926,7 @@ cmd_start() {
         die "start-servers had ${#PARALLEL_FAILED[@]} failure(s); fix the hosts or pass --keep-going (the daemons that did start are still running; '$PROG stop' stops them)"
     fi
     cmd_run_tests "$mode"
+    [ "$start_trap" = 1 ] && trap - INT TERM
     log "Tests done. The iperf2 daemons are still running."
     log "Next: $PROG summarize      # collect + parse + pivot + heatmap + hints"
     log "      $PROG stop           # stop the daemons ('$PROG clean' removes every trace)"

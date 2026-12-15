@@ -606,6 +606,91 @@ SHIM
     assert_eq 0 "$left" "daemons left running" || return 1
 }
 
+# hold_ssh HOST WHAT: the local ssh holds a daemon snippet for HOST (one
+# that starts ': iperf-orchestrator WHAT') and touches held_WHAT, until the
+# test touches release (then it goes on) or cancel (then it fails, like an
+# unreachable host); after 30 s it fails anyway.
+hold_ssh() {
+    mv "$FAKE_BIN/ssh" "$FAKE_BIN/ssh.held"
+    cat > "$FAKE_BIN/ssh" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+    *"@$1 : iperf-orchestrator $2"*)
+        touch "$TEST_TMPDIR/held_$2"
+        for _ in \$(seq 1 300); do
+            [ -e "$TEST_TMPDIR/release" ] && break
+            [ -e "$TEST_TMPDIR/cancel" ] && exit 255
+            sleep 0.1
+        done
+        [ -e "$TEST_TMPDIR/release" ] || exit 255 ;;
+esac
+exec "$FAKE_BIN/ssh.held" "\$@"
+EOF
+    chmod +x "$FAKE_BIN/ssh"
+}
+
+# start: a SIGTERM while it is still starting the daemons stops the ones
+# already up (IO-041). h1's daemon is up and h2's is held back; 2.13.2 had
+# no handler yet at this point, so it died there and left h1's running.
+test_sigterm_while_start_starts_the_daemons_stops_them() {
+    sandbox_two_hosts h1 h2
+    hold_ssh h2 start-server
+    PATH="$FAKE_BIN:$PATH" bash "$ORCH" --start-delay 0 --duration 1 start \
+        > "$TEST_TMPDIR/start.out" 2>&1 &
+    local pid=$! rc left
+    for _ in $(seq 1 300); do
+        [ -e "$TEST_TMPDIR/held_start-server" ] && [ -s "$SANDBOX_ROOT/daemons/h1" ] \
+            && [ -e "$REMOTE_DIR/iperf_daemon_h1_5001.pid" ] && break
+        sleep 0.1
+    done
+    if [ ! -e "$TEST_TMPDIR/held_start-server" ] || [ ! -s "$SANDBOX_ROOT/daemons/h1" ]; then
+        touch "$TEST_TMPDIR/cancel"; kill "$pid"; wait "$pid"
+        echo "start never had h1's daemon up and h2's held" >&2; cat "$TEST_TMPDIR/start.out" >&2
+        return 1
+    fi
+    kill -TERM "$pid"; wait "$pid"; rc=$?
+    touch "$TEST_TMPDIR/cancel"
+    left=$(cat "$SANDBOX_ROOT"/daemons/* 2>/dev/null | grep -c .)
+    assert_eq 130 "$rc" "exit status after SIGTERM during start-servers" || { cat "$TEST_TMPDIR/start.out" >&2; return 1; }
+    assert_contains "$(cat "$TEST_TMPDIR/start.out")" "interrupted; stopping this run" || return 1
+    assert_eq 0 "$left" "daemons left running" || return 1
+}
+
+# A second SIGTERM while the handler is stopping the daemons does not cut
+# the stop short (IO-041): it says the stop is still going on, every daemon
+# is stopped, and the status is 130. One ssh at a time, and h1's
+# stop-server held: on 2.13.2 the second signal ended the process before
+# it reached h2.
+test_second_sigterm_does_not_cut_the_stop_short() {
+    io007_tools || { echo "(no pgrep/pkill/setsid: skipped)"; return 0; }
+    sandbox_two_hosts h1 h2
+    hold_ssh h1 stop-server
+    export SANDBOX_IPERF_SECONDS=30
+    PATH="$FAKE_BIN:$PATH" bash "$ORCH" --ssh-jobs 1 --start-delay 0 --duration 1 start parallel \
+        > "$TEST_TMPDIR/start.out" 2>&1 &
+    local pid=$! rc left
+    for _ in $(seq 1 200); do
+        [ "$(wc -l < "$SANDBOX_ROOT/iperf_clients.log")" -ge 2 ] && break
+        sleep 0.1
+    done
+    kill -TERM "$pid"
+    for _ in $(seq 1 200); do [ -e "$TEST_TMPDIR/held_stop-server" ] && break; sleep 0.1; done
+    if [ ! -e "$TEST_TMPDIR/held_stop-server" ]; then
+        touch "$TEST_TMPDIR/release"; wait "$pid"; pkill -f -- "$TEST_TMPDIR" 2>/dev/null
+        echo "the handler never reached stop-servers" >&2; cat "$TEST_TMPDIR/start.out" >&2
+        return 1
+    fi
+    kill -TERM "$pid"
+    sleep 0.5
+    touch "$TEST_TMPDIR/release"
+    wait "$pid"; rc=$?
+    left=$(cat "$SANDBOX_ROOT"/daemons/* 2>/dev/null | grep -c .)
+    assert_eq 0 "$left" "daemons left running" || { pkill -f -- "$TEST_TMPDIR" 2>/dev/null; cat "$TEST_TMPDIR/start.out" >&2; return 1; }
+    wait_for_no_leftovers || { cat "$TEST_TMPDIR/start.out" >&2; return 1; }
+    assert_eq 130 "$rc" "exit status after two SIGTERMs" || { cat "$TEST_TMPDIR/start.out" >&2; return 1; }
+    assert_contains "$(cat "$TEST_TMPDIR/start.out")" "still stopping this run" || return 1
+}
+
 test_dry_run_shows_the_real_transport() {
     install_fake_ssh
     write_server_list 2001:db8::1 h2 >/dev/null
@@ -1159,6 +1244,8 @@ ADV_TESTS=(
     test_collect_keeps_only_this_hosts_cpu_status_and_daemon_files
     test_relative_remote_dir_collects
     test_sigterm_during_collect_in_all_still_stops_daemons
+    test_sigterm_while_start_starts_the_daemons_stops_them
+    test_second_sigterm_does_not_cut_the_stop_short
     test_dry_run_shows_the_real_transport
     test_world_writable_remote_dir_with_planted_symlink_is_refused
     test_run_tests_refuses_a_script_in_a_writable_remote_dir

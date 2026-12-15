@@ -178,6 +178,12 @@ MUTATIONS=$(cat <<'TABLE'
 ### test_sigterm_during_collect_in_all_still_stops_daemons
 ---     [ "$own_trap" = 1 ] && trap - INT TERM
 +++     trap - INT TERM
+### test_sigterm_while_start_starts_the_daemons_stops_them
+--- trap '_orchestrator_signal_cleanup' INT TERM   # before start-servers
++++ :
+### test_second_sigterm_does_not_cut_the_stop_short
+---     trap '_orchestrator_signal_again' INT TERM
++++     trap - INT TERM
 ### test_dry_run_shows_the_real_transport
 ---     local sh; sh=$(_scp_host "$host")
 +++     local sh; sh=$host
@@ -341,6 +347,9 @@ while IFS= read -r t; do
         test_stop_run_stops_the_runs_own_session)
             # Likewise without procps or setsid (IO-007), or timeout.
             { command -v pgrep && command -v pkill && command -v setsid && command -v timeout; } >/dev/null || skip=1 ;;
+        test_second_sigterm_does_not_cut_the_stop_short)
+            # Likewise without procps or setsid.
+            { command -v pgrep && command -v pkill && command -v setsid; } >/dev/null || skip=1 ;;
         test_backtick_in_a_gbk_locale_stays_literal)
             # Likewise without a GBK locale to build.
             { command -v localedef && [ -e /usr/share/i18n/charmaps/GBK.gz ] \

@@ -102,6 +102,8 @@ workflow):
 3. It stops the daemons.
 4. It exits with status 130.
 
+This holds from the first step of each: in `start`, also while it is still starting the daemons. Once the stop has begun, a second Ctrl-C or SIGTERM does not cut it short: it prints a line saying the stop is still going on, and the stop finishes. It ends once every host has answered, or ssh has given up on it (after `ConnectTimeout`, 10 seconds in the default `SSH_OPTS`). `kill -9` still ends it at once, and leaves running whatever it had not stopped yet.
+
 A real ssh does not end a remote command when its client dies. Before 2.8.3, those scripts ran on to the end of the round (in rolling mode, to the end of `--total-time`) and then wrote `DONE`. Each host's part is found through the session id it records as it starts: `iperf_run_<host>_<run-id>.sid` in `REMOTE_DIR`, removed again when it finishes. It is stopped only if that session still belongs to this run. `status` then shows the host as `INTERRUPTED`.
 
 Not sure what to ask for? `./iperf-orchestrator.sh hints` turns a goal into
