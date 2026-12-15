@@ -50,7 +50,89 @@ test_results_summary_dies_without_csv() {
     assert_contains "$RUN_OUT" "No CSV" "should explain missing CSV" || return 1
 }
 
+test_results_summary_counts_paths_not_rows() {
+    # IO-051: two flows at once on each path (--host-flows 2: same
+    # test_start, 10 s each) are one direction whose value is their sum,
+    # as in the pivot; a path whose two rows have no number counts once.
+    local csv="$RESULTS_BASE/$IPERF_RUN_ID/iperf_results.csv"
+    mkdir -p "$RESULTS_BASE/$IPERF_RUN_ID"
+    cat > "$csv" <<'EOF'
+source,target,status,duration_s,mbps,test_start,error
+a,b,OK,10,100,1000,
+a,b,OK,10,100,1000,
+b,a,OK,10,150,1000,
+b,a,OK,10,150,1000,
+a,c,NO_SUMMARY,10,,1000,no summary
+a,c,NO_SUMMARY,10,,1000,no summary
+EOF
+    run_orch results-summary
+    assert_status 0 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "across 2 measured directions (1 errored/missing)" || return 1
+    assert_contains "$RUN_OUT" "min:        200.00 Mbps" "min is a -> b's two flows added" || return 1
+    assert_contains "$RUN_OUT" "max:        300.00 Mbps" || return 1
+    assert_contains "$RUN_OUT" "1 direction(s) produced no measurement" || return 1
+    # Slowest 5 lists each path once.
+    local slowest
+    slowest=$(printf '%s\n' "$RUN_OUT" | sed -n '/^Slowest 5/,/^$/p' | grep -cE '^ +[0-9.]+ +[^ ]+ -> ')
+    assert_eq 2 "$slowest" "Slowest 5 should list two paths" || return 1
+}
+
+test_results_summary_averages_probes_at_different_times() {
+    # IO-051: a rolling run probes a -> b three times, an hour apart: one
+    # direction, valued at the probes' mean.
+    local csv="$RESULTS_BASE/$IPERF_RUN_ID/iperf_results.csv"
+    mkdir -p "$RESULTS_BASE/$IPERF_RUN_ID"
+    cat > "$csv" <<'EOF'
+source,target,status,duration_s,mbps,test_start,error
+a,b,OK,10,100,1000,
+a,b,OK,10,200,4600,
+a,b,OK,10,600,8200,
+EOF
+    run_orch results-summary
+    assert_status 0 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "across 1 measured directions (0 errored/missing)" || return 1
+    assert_contains "$RUN_OUT" "P50:        300.00 Mbps" "the three probes' mean" || return 1
+}
+
+test_results_summary_still_counts_rows_that_name_no_host() {
+    # A row with no source or target (a log with no header) is no path,
+    # but it is still a test that produced no measurement.
+    local csv="$RESULTS_BASE/$IPERF_RUN_ID/iperf_results.csv"
+    mkdir -p "$RESULTS_BASE/$IPERF_RUN_ID"
+    cat > "$csv" <<'EOF'
+source,target,status,duration_s,mbps,test_start,error
+a,b,OK,10,100,1000,
+b,a,OK,10,100,1000,
+,,NO_HEADER,,,,no header
+EOF
+    run_orch results-summary
+    assert_contains "$RUN_OUT" "across 2 measured directions (1 errored/missing)" || return 1
+    # The hint is wrapped; read it as one line.
+    assert_contains "$(printf '%s' "$RUN_OUT" | tr -s ' \n' '  ')" "names no host" || return 1
+}
+
+test_results_summary_shares_make_pivots_cell_rule() {
+    # make-pivot, make-heatmap and results-summary each carry the rule that
+    # turns a path's rows into one value. Their code (comments aside) must
+    # stay the same, or the summary's numbers drift from the pivot's cells.
+    local fn n
+    for fn in _ts _row_start _cell_value; do
+        n=$(awk -v f="$fn" '
+                $0 ~ "^def " f "\\(" { p = 1; body = "" }
+                p && /^$/ { p = 0; print body | "md5sum"; close("md5sum") }
+                p && !/^[[:space:]]*#/ { body = body $0 "\n" }
+            ' "$ORCH" | sort -u | wc -l)
+        assert_eq 1 "$n" "every copy of $fn should be the same code" || return 1
+        n=$(grep -c "^def $fn(" "$ORCH")
+        [ "$n" -ge 3 ] || { echo "expected 3 copies of $fn, found $n" >&2; return 1; }
+    done
+}
+
 run_test test_results_summary_reports_basic_stats
+run_test test_results_summary_counts_paths_not_rows
+run_test test_results_summary_averages_probes_at_different_times
+run_test test_results_summary_still_counts_rows_that_name_no_host
+run_test test_results_summary_shares_make_pivots_cell_rule
 run_test test_results_summary_dies_without_csv
 
 report_tests

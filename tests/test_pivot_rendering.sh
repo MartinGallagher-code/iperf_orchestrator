@@ -9,7 +9,7 @@
 #   - bar character scaling (max bar = 40 chars)
 #   - sorted high-to-low by row mean
 #   - diagonal placeholder "-" is consistent
-#   - missing data renders as "-" (not as "0" or empty)
+#   - a cell with no row renders as "n/t", apart from the diagonal (IO-047)
 
 set -u
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -83,8 +83,10 @@ test_pivot_diagonal_renders_as_dash() {
     }
 }
 
-test_pivot_missing_data_renders_as_dash() {
-    # 3 hosts but only one pair tested; the other cells should be '-'.
+test_pivot_missing_data_renders_as_not_tested() {
+    # 3 hosts but only one pair tested. c's cells to a and b have no row
+    # in the CSV: each reads 'n/t' (not tested), and only the diagonal
+    # reads '-'. Before IO-047 all three read '-', like the diagonal.
     prep_results_dir \
         "$(csv_row a b 100)" \
         "$(csv_row b a 200)"
@@ -94,19 +96,50 @@ test_pivot_missing_data_renders_as_dash() {
 EOF
     run_orch make-pivot >/dev/null 2>&1
     local pivot="$RESULTS_BASE/$IPERF_RUN_ID/iperf_pivot.txt"
-    # Check that `c` row exists and a/b columns for c are '-' (no data).
     local row_c
     row_c=$(grep -E '^c\s' "$pivot" | head -n1)
     [ -n "$row_c" ] || { echo "no row for c"; cat "$pivot"; return 1; }
-    # Count dashes in the row -- expect at least 3 (a, b, c columns
-    # for source c are all unmeasured / diagonal).
-    local n_dashes
-    n_dashes=$(echo "$row_c" | tr -cd '-' | wc -c)
-    if [ "$n_dashes" -lt 3 ]; then
-        echo "expected at least 3 dashes in row c (a, b, c columns), got $n_dashes" >&2
-        echo "$row_c" >&2
-        return 1
-    fi
+    # Columns a, b, c of source c: not tested, not tested, the diagonal.
+    local cells
+    cells=$(echo "${row_c#*|}" | xargs)
+    assert_eq "n/t n/t -" "$cells" "row c should read: n/t n/t -" || return 1
+}
+
+test_pivot_tells_an_untested_cell_from_the_diagonal() {
+    # Hosts a, b and c, every direction but c -> a (as a pair grid that
+    # blanks it leaves). That cell has its own mark, the legend names
+    # every mark, and the title does not call the table a full mesh.
+    prep_results_dir \
+        "$(csv_row a b 100)" "$(csv_row a c 200)" \
+        "$(csv_row b a 300)" "$(csv_row b c 400)" \
+        "$(csv_row c b 500)"
+    run_orch make-pivot >/dev/null 2>&1
+    local pivot="$RESULTS_BASE/$IPERF_RUN_ID/iperf_pivot.txt"
+    local cells
+    cells=$(grep -E '^c\s' "$pivot" | head -n1)
+    cells=$(echo "${cells#*|}" | xargs)
+    assert_eq "n/t 500.00 -" "$cells" "c -> a should read n/t, not '-'" || return 1
+    local legend
+    legend=$(grep -E "^Diagonal '-'" "$pivot")
+    assert_contains "$legend" "'n/t' = not tested" "legend should name the n/t mark" || return 1
+    assert_contains "$legend" "'-(N)'" "legend should still name -(N)" || return 1
+    local title; title=$(head -n1 "$pivot")
+    assert_not_contains "$title" "full-mesh" "5 of 6 directions is not a full mesh" || return 1
+    assert_contains "$title" "partial mesh: 5 of 6 directions" || return 1
+}
+
+test_pivot_title_says_full_mesh_when_every_direction_has_a_row() {
+    # Every directed pair has a row (one of them without a number): a
+    # full mesh was tested, and the title says so.
+    prep_results_dir \
+        "$(csv_row a b 100)" "$(csv_row a c 200)" \
+        "$(csv_row b a 300)" "$(csv_row b c 400)" \
+        "$(csv_row c b 500)" "$(csv_row c a '' NO_SUMMARY)"
+    run_orch make-pivot >/dev/null 2>&1
+    local pivot="$RESULTS_BASE/$IPERF_RUN_ID/iperf_pivot.txt"
+    assert_eq "iperf2 full-mesh throughput (Mbps)" "$(head -n1 "$pivot")" || return 1
+    grep -qE '^c[[:space:]]+\|[[:space:]]+-\(1\)' "$pivot" || {
+        echo "c -> a should read -(1)" >&2; cat "$pivot" >&2; return 1; }
 }
 
 # IO-048: a NO_HEADER (or READ_ERROR) row names no source or target. It has
@@ -253,8 +286,10 @@ test_pivot_handles_asymmetric_throughput() {
 run_test test_pivot_column_width_scales_to_longest_hostname
 run_test test_pivot_long_hostname_widens_columns
 run_test test_pivot_diagonal_renders_as_dash
-run_test test_pivot_missing_data_renders_as_dash
+run_test test_pivot_missing_data_renders_as_not_tested
 run_test test_pivot_leaves_out_a_row_that_names_no_host
+run_test test_pivot_tells_an_untested_cell_from_the_diagonal
+run_test test_pivot_title_says_full_mesh_when_every_direction_has_a_row
 run_test test_pivot_per_host_incoming_sorted_descending
 run_test test_pivot_bar_chart_max_is_40_chars
 run_test test_pivot_bar_scales_proportionally

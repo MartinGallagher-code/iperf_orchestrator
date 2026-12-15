@@ -50,7 +50,7 @@ PROG="${IPERF_ORCH_PROG:-$0}"
 
 # Reported by --version / the version subcommand. Keep in sync with the
 # version in pyproject.toml and iperf_orchestrator/__init__.py.
-ORCH_VERSION="3.1.0"
+ORCH_VERSION="3.2.0"
 # Copyright holder and license, mirroring the file header, LICENSE, and
 # pyproject.toml. --version prints these in the conventional GNU layout:
 # program + version on line 1 (so scripts can still parse it), then the
@@ -2439,6 +2439,12 @@ cmd_start_servers() {
 }
 
 #------------------------------------------------------------------------------
+# Every run script samples the CPU for --duration plus this many seconds,
+# and waits for the sampler before it ends, so a round lasts at least
+# --duration + CPU_SAMPLE_TAIL seconds. `hints` sizes runs from the same
+# value.
+CPU_SAMPLE_TAIL=4
+
 cmd_create_scripts() {
     _ensure_run_id
     _validate_server_list
@@ -2650,7 +2656,7 @@ echo "\$(date '+%F %T') START \$SOURCE -> \${run_targets[*]}" >> "\$STATUS_FILE"
 # them apart. We always prepend a "# host=<original>" line so the parser
 # knows the unsanitized hostname even if the on-disk filename was
 # rewritten.
-SAMPLE_DURATION=\$(( DURATION + 4 ))
+SAMPLE_DURATION=\$(( DURATION + $CPU_SAMPLE_TAIL ))
 cpu_log="cpu_\${SOURCE_SAFE}_\${RUN_ID}.log"
 cpu_pid=""
 
@@ -2745,7 +2751,7 @@ if [ \${#run_targets[@]} -gt 0 ]; then
     done
 fi
 
-# Wait for the CPU sampler to finish its window. It runs for DURATION+4
+# Wait for the CPU sampler to finish its window. It runs for DURATION+$CPU_SAMPLE_TAIL
 # seconds so it captures a couple of post-test samples too.
 if [ -n "\$cpu_pid" ]; then
     wait "\$cpu_pid" 2>/dev/null || true
@@ -4134,24 +4140,23 @@ cmd_make_pivot() {
     # Metadata captured for the header. Most fields reflect the run's
     # actual recorded values (mode, duration, port, parallel-streams)
     # so a `make-pivot` invocation that doesn't pass `--duration`/`-P`
-    # still describes the test that was actually run. n_hosts is taken
-    # from the active server list at pivot time, since make-pivot honors
-    # the current servers.txt for filtering.
-    local meta_run_at meta_mode meta_n_hosts
+    # still describes the test that was actually run. Hosts: is the
+    # number of hosts in the grid (every host the CSV names), counted in
+    # the Python below; make-pivot does not filter by the server list
+    # (parse-csv does), so the list's length can differ from the grid's.
+    local meta_run_at meta_mode
     meta_run_at="$(date '+%F %T %z')"
     meta_mode="(unknown)"
     [ -f "$RESULTS_DIR/.run_mode" ] && meta_mode=$(cat "$RESULTS_DIR/.run_mode")
-    meta_n_hosts=0
-    [ -n "$SERVER_LIST_FILE" ] && [ -f "$SERVER_LIST_FILE" ] && meta_n_hosts=$(read_servers | wc -l)
 
     "$PYTHON_BIN" - "$csv" "$pivot" \
-        "$meta_run_at" "$meta_mode" "$meta_n_hosts" <<'PYEOF'
+        "$meta_run_at" "$meta_mode" <<'PYEOF'
 import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]  # PY_NO_CWD (IO-010)
 import csv, sys
 from collections import Counter, defaultdict
 
 in_csv, out_txt = sys.argv[1], sys.argv[2]
-meta_run_at, meta_mode, meta_n_hosts = sys.argv[3], sys.argv[4], sys.argv[5]
+meta_run_at, meta_mode = sys.argv[3], sys.argv[4]
 
 # duration / port / parallel come from the run's own data so they reflect
 # what actually executed, not whatever this make-pivot invocation's env
@@ -4207,17 +4212,14 @@ def _ts(s):
     except Exception:
         return None
 
-# Cell value semantics: time-averaged directional Mbps, computed as
-# sum(mbps_i * duration_i for all flows i in this direction) / run_wall_time.
-# This is equivalent to total-bytes-divided-by-wall-time (since
-# mbps*duration = bytes*8/1e6) and correctly captures BOTH concurrent
-# flows (--host-flows>1, where multiple iperf invocations in the same
-# direction sum because their bytes accumulate during the same wall
-# window) AND idle gaps in the run. With --host-flows=1 and back-to-
-# back tests it collapses to the per-flow mean. We also track every
-# attempt (including rows with no measured throughput, i.e. failed
-# iperf invocations) so blank cells can be annotated -- "-(5)" means
-# 5 tries, all failed.
+# Cell value semantics: each row's own rate, iperf2's mbps over that
+# test's own duration (nothing is divided by the run's wall time). Rows
+# of a cell whose test windows overlap are added (--host-flows > 1: flows
+# that ran at once); groups that ran at different times are averaged
+# (rolling's repeated probes); see the aggregation note below. We also
+# track every attempt (including rows with no measured throughput, i.e.
+# failed iperf invocations) so blank cells can be annotated -- "-(5)"
+# means 5 tries, all failed.
 # ---- cell aggregation ------------------------------------------------
 # Rows for one cell are either CONCURRENT (parallel / sequential modes
 # fire every flow of a round at once, so their rates genuinely add) or
@@ -4302,16 +4304,29 @@ def fmt_num(v):
         return "-".rjust(num_w)
     return f"{v:>{num_w}.2f}"
 
+# "full-mesh" only when every directed pair of the table's hosts has a
+# row (a number or not); a pair grid, --single-server or a short rolling
+# run leaves pairs out, and the title says how many were tested.
+n_dirs = len(all_hosts) * (len(all_hosts) - 1)
+n_tested = sum(1 for s in all_hosts for d in all_hosts
+               if s != d and attempts.get(s, {}).get(d, 0) > 0)
+if n_dirs and n_tested == n_dirs:
+    title = "iperf2 full-mesh throughput (Mbps)"
+else:
+    title = (f"iperf2 throughput (Mbps), partial mesh: "
+             f"{n_tested} of {n_dirs} directions")
+
 with open(out_txt, "w") as f:
-    f.write(f"iperf2 full-mesh throughput (Mbps)\n")
+    f.write(f"{title}\n")
     f.write(f"Run at:   {meta_run_at}\n")
     f.write(f"Mode:     {meta_mode}    Duration: {meta_duration}s    "
-            f"Port: {meta_port}    Parallel: {meta_parallel}    Hosts: {meta_n_hosts}\n")
+            f"Port: {meta_port}    Parallel: {meta_parallel}    Hosts: {len(all_hosts)}\n")
     f.write(f"Rows = source (sender), Columns = target (receiver)\n")
-    f.write(f"Each cell = total bytes (source -> target) * 8 / run wall-time = "
-            f"time-averaged\n  directional throughput. Accounts for "
-            f"concurrent flows summing in the same direction.\n")
-    f.write(f"Diagonal '-' = no self-test;  '-(N)' = N attempts, none successful\n\n")
+    f.write(f"Each cell = each test's rate in Mb/s as iperf2 reported it (over the "
+            f"test's own\n  duration). Tests on the same path that overlapped in "
+            f"time are added;\n  tests at different times are averaged.\n")
+    f.write(f"Diagonal '-' = no self-test;  'n/t' = not tested (no row in the CSV);  "
+            f"'-(N)' = N attempts, none successful\n\n")
 
     # Header
     f.write(" " * host_w + " | ")
@@ -4333,7 +4348,7 @@ with open(out_txt, "w") as f:
                 v = mat.get(s, {}).get(d)
                 if v is None:
                     a = attempts.get(s, {}).get(d, 0)
-                    cell = f"-({a})" if a > 0 else "-"
+                    cell = f"-({a})" if a > 0 else "n/t"
                     f.write(cell.rjust(num_w) + " ")
                 else:
                     f.write(fmt_num(v) + " ")
@@ -4357,6 +4372,21 @@ with open(out_txt, "w") as f:
             col_sums[d] = sum(vals)
     # Mbps -> GB/s (decimal): Mbps / 8000. So 8000 Mbps = 1 GB/s.
     def _gbs(mbps): return mbps / 8000.0
+    # Those sums are bandwidth only when their cells were measured at the
+    # same time: in parallel, and in an all-to-one (--single-server) run,
+    # recorded as sequential-host but with one target column. In
+    # sequential-host, sequential-pair and rolling the cells come from
+    # different rounds (or are means of probes), so the incoming totals and
+    # the fleet aggregate are left out, with a line saying why. An unknown
+    # mode (no .run_mode) keeps them.
+    _one_target = len({d for s in attempts for d in attempts[s] if d != s}) == 1
+    sums_are_bandwidth = (meta_mode not in ("sequential-host", "sequential-pair", "rolling")
+                          or _one_target)
+    if col_sums and not sums_are_bandwidth:
+        f.write(f"\nPer-host incoming totals and the fleet aggregate are left out: in "
+                f"{meta_mode} mode\n  the cells were measured at different times, so "
+                f"sums of them are not bandwidth.\n")
+        col_sums = {}
     if col_sums:
         f.write("\nPer-host incoming bandwidth "
                 "(total Mbps received, sorted high to low):\n")
@@ -4372,7 +4402,7 @@ with open(out_txt, "w") as f:
     all_flows = [mat.get(s, {}).get(d)
                  for s in src_list for d in dst_list if s != d]
     all_flows = [v for v in all_flows if v is not None]
-    if all_flows:
+    if all_flows and sums_are_bandwidth:
         sys_total = sum(all_flows)
         n_hosts = len(all_hosts)
         per_host = sys_total / n_hosts if n_hosts else 0.0
@@ -4389,11 +4419,13 @@ with open(out_txt, "w") as f:
             iface, ip = bindings_per_src[src]
             f.write(f"  {src.ljust(host_w)} iface={iface or '?'} ip={ip or '?'}\n")
 
-    # If any cell aggregated more than one sample (rolling mode), summarize.
+    # If any cell has more than one row (--host-flows, rolling), count
+    # them; how they were combined (added or averaged) is the header's rule.
     counts = [c for d in samples_per.values() for c in d.values()]
     if counts and max(counts) > 1:
         f.write(f"\nSamples per cell: min={min(counts)} max={max(counts)} "
-                f"mean={sum(counts)/len(counts):.1f} (cells reflect mean of N samples)\n")
+                f"mean={sum(counts)/len(counts):.1f} (rows with a number behind each "
+                f"cell, combined as the header says)\n")
 
 print(f"Wrote {out_txt}")
 PYEOF
@@ -4410,23 +4442,23 @@ cmd_make_heatmap() {
     [ -f "$csv" ] || die "No CSV; run: $PROG parse-csv"
     log "Rendering heatmap + bar chart -> $png"
 
-    local meta_run_at meta_mode meta_duration
+    # The duration in the title comes from the CSV, as in make-pivot's
+    # header, not from the --duration in force now.
+    local meta_run_at meta_mode
     meta_run_at="$(date '+%F %T %z')"
     meta_mode="(unknown)"
     [ -f "$RESULTS_DIR/.run_mode" ] && meta_mode=$(cat "$RESULTS_DIR/.run_mode")
-    meta_duration="$IPERF_DURATION"
 
     "$PYTHON_BIN" - "$csv" "$png" "$cpu_csv" \
-        "$meta_run_at" "$meta_mode" "$meta_duration" <<'PYEOF'
+        "$meta_run_at" "$meta_mode" <<'PYEOF'
 import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]  # PY_NO_CWD (IO-010)
 import csv, sys, os
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 in_csv, out_png = sys.argv[1], sys.argv[2]
 cpu_csv = sys.argv[3] if len(sys.argv) > 3 else ""
 meta_run_at = sys.argv[4] if len(sys.argv) > 4 else ""
 meta_mode   = sys.argv[5] if len(sys.argv) > 5 else ""
-meta_dur    = sys.argv[6] if len(sys.argv) > 6 else ""
 
 # Load CPU peaks per host if cpu_summary.csv is available. Used to overlay
 # "peak X%" annotations on the bar chart.
@@ -4454,11 +4486,13 @@ try:
     from matplotlib.colors import LinearSegmentedColormap
 except ImportError as e:
     print(f"Missing Python package: {e}. Install with: pip install matplotlib numpy", file=sys.stderr)
-    sys.exit(2)
+    sys.exit(1)
 
 mat = defaultdict(dict)
 sources, targets = set(), set()
 acc = defaultdict(lambda: defaultdict(list))   # (start_epoch|None, duration, mbps)
+attempts = defaultdict(lambda: defaultdict(int))  # rows per cell, with a number or not
+_dur_vals = []   # duration_s of every row; the title gives the most common
 
 def _ts(s):
     # iperf2 -y C emits "YYYYMMDDHHMMSS" with an optional ".fff"
@@ -4515,6 +4549,8 @@ with open(in_csv) as f:
         if not s or not t:
             continue
         sources.add(s); targets.add(t)
+        attempts[s][t] += 1
+        _dur_vals.append(row.get("duration_s", ""))
         v = row.get("mbps") or ""
         try:
             f_v = float(v) if v != "" else None
@@ -4536,6 +4572,11 @@ for s in acc:
         # Concurrent flows sum; repeated probes of the same pair average.
         mat[s][t] = _cell_value(vs)
 
+# The run's duration, as make-pivot's header gives it: the value most rows
+# have in duration_s, or "?" when none has one.
+_durs = [v for v in _dur_vals if v not in (None, "", "0")]
+meta_dur = Counter(_durs).most_common(1)[0][0] if _durs else "?"
+
 hosts = sorted(sources | targets)
 n = len(hosts)
 if n == 0:
@@ -4550,6 +4591,25 @@ for i, s in enumerate(hosts):
         v = mat.get(s, {}).get(t)
         if v is not None:
             M[i, j] = v
+
+# A cell with no number is one of three kinds, each drawn in its own
+# colour with a key (and, with cell labels, the pivot's own mark): the
+# diagonal, a pair with no row in the CSV (not tested), and a pair whose
+# rows all lack a number (the pivot's -(N)).
+NO_NUMBER = [("diag", "#dddddd", "diagonal (no self-test)"),
+             ("untested", "#ffffff", "not tested (no row in the CSV)"),
+             ("failed", "#404040", "-(N) = N attempts, none successful")]
+def _kind(i, j):
+    if i == j:
+        return "diag"
+    if not np.isnan(M[i, j]):
+        return None
+    return "failed" if attempts.get(hosts[i], {}).get(hosts[j], 0) > 0 else "untested"
+
+# "full-mesh" only when every directed pair has a row, as in make-pivot.
+n_dirs = n * (n - 1)
+n_tested = sum(1 for i in range(n) for j in range(n)
+               if i != j and attempts.get(hosts[i], {}).get(hosts[j], 0) > 0)
 
 # Per-source mean (ignoring NaN). Used both for sorting the bar chart
 # and for coloring the bars on the same scale as the heatmap.
@@ -4594,6 +4654,21 @@ ax_bar  = fig.add_subplot(gs[1, 0])
 
 # --- Heatmap ---
 im = ax_heat.imshow(M, cmap=cmap, vmin=vmin, vmax=vmax, aspect="auto")
+from matplotlib.colors import to_rgba
+from matplotlib.patches import Patch
+_kind_rgba = {k: to_rgba(c) for k, c, _ in NO_NUMBER}
+overlay = np.zeros((n, n, 4))   # transparent where a cell has a number
+for i in range(n):
+    for j in range(n):
+        k = _kind(i, j)
+        if k:
+            overlay[i, j] = _kind_rgba[k]
+ax_heat.imshow(overlay, aspect="auto", interpolation="nearest")
+# The key sits on the heatmap's top edge, under its title (padded for it).
+ax_heat.legend(handles=[Patch(facecolor=c, edgecolor="#999999", label=lab)
+                        for _, c, lab in NO_NUMBER],
+               loc="lower center", bbox_to_anchor=(0.5, 1.0), borderaxespad=0.1,
+               ncol=3, fontsize=8, frameon=False)
 
 if heat_label_every == 1:
     tick_pos = list(range(n))
@@ -4608,21 +4683,32 @@ ax_heat.set_yticklabels(tick_lab, fontsize=heat_fontsize)
 ax_heat.set_xlabel("Target (receiver direction)")
 ax_heat.set_ylabel("Source (sender direction)")
 sub = "" if annotate_cells else f"  (cell labels suppressed for readability at N={n})"
-title_main = f"iperf2 full-mesh throughput (Mbps)  —  {n}×{n} hosts{sub}"
+if n_dirs and n_tested == n_dirs:
+    mesh = "iperf2 full-mesh throughput (Mbps)"
+else:
+    mesh = f"iperf2 throughput (Mbps), partial mesh: {n_tested} of {n_dirs} directions"
+title_main = f"{mesh}  —  {n}×{n} hosts{sub}"
 if meta_run_at or meta_mode or meta_dur:
     meta_bits = []
     if meta_run_at: meta_bits.append(meta_run_at)
     if meta_mode:   meta_bits.append(f"mode={meta_mode}")
-    if meta_dur:    meta_bits.append(f"duration={meta_dur}s")
+    if meta_dur:    meta_bits.append(f"duration={meta_dur}s" if meta_dur != "?" else "duration=?")
     title_main = title_main + "\n" + " | ".join(meta_bits)
-ax_heat.set_title(title_main)
+ax_heat.set_title(title_main, pad=22)
 
 if annotate_cells:
     for i in range(n):
         for j in range(n):
-            if i == j or np.isnan(M[i, j]):
+            k = _kind(i, j)
+            if k == "diag":
                 ax_heat.text(j, i, "—", ha="center", va="center",
                              color="#666", fontsize=8)
+            elif k == "untested":
+                ax_heat.text(j, i, "n/t", ha="center", va="center",
+                             color="#666", fontsize=8)
+            elif k == "failed":
+                ax_heat.text(j, i, f"-({attempts[hosts[i]][hosts[j]]})",
+                             ha="center", va="center", color="white", fontsize=8)
             else:
                 v = M[i, j]
                 norm = (v - vmin) / (vmax - vmin)
@@ -4688,7 +4774,9 @@ else:
 ax_bar_cbar = fig.add_subplot(gs[1, 1])
 ax_bar_cbar.axis("off")
 
-plt.savefig(out_png, dpi=150, bbox_inches="tight")
+# The title also goes into the PNG's metadata, so it can be read without
+# looking at the picture.
+plt.savefig(out_png, dpi=150, bbox_inches="tight", metadata={"Title": title_main})
 print(f"Wrote {out_png}")
 PYEOF
     local rc=$?
@@ -4742,23 +4830,81 @@ cmd_results_summary() {
     "$PYTHON_BIN" - "$csv" "$cpu_csv" "$PROG" <<'PYEOF'
 import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]  # PY_NO_CWD (IO-010)
 import csv, sys, os, statistics, textwrap
+from collections import defaultdict
 
 in_csv = sys.argv[1]
 cpu_csv = sys.argv[2] if len(sys.argv) > 2 else ""
 prog = sys.argv[3] if len(sys.argv) > 3 else "iperf-orchestrator"
 
-vals = []        # (mbps, source, target)
-errors = 0
+# One value per directed path, by make-pivot's rule (the same _row_start
+# and _cell_value as make-pivot and make-heatmap): rows whose test windows
+# overlap are added (--host-flows), groups at different times averaged
+# (rolling). So the count, centiles and "Slowest 5" are over the pivot's
+# cells, not over CSV rows.
+def _ts(s):
+    if not s or len(s) < 14:
+        return None
+    try:
+        from datetime import datetime
+        secs = datetime.strptime(s[:14], "%Y%m%d%H%M%S").timestamp()
+        if len(s) > 15 and s[14] == ".":
+            try:
+                secs += float("0." + s[15:].strip())
+            except ValueError:
+                pass
+        return secs
+    except Exception:
+        return None
+
+def _row_start(row):
+    raw = (row.get("test_start") or "").strip()
+    if raw:
+        try:
+            return float(raw)
+        except ValueError:
+            pass
+    return _ts(row.get("timestamp", ""))
+
+def _cell_value(samples):
+    timed = [x for x in samples if x[0] is not None and x[1] > 0]
+    if not timed:
+        return sum(x[2] for x in samples) / float(len(samples))
+    timed.sort(key=lambda x: x[0])
+    clusters, cur, cur_end = [], [], None
+    for start, dur, mbps in timed:
+        if cur and cur_end is not None and start >= cur_end:
+            clusters.append(cur)
+            cur, cur_end = [], None
+        cur.append(mbps)
+        end = start + dur
+        cur_end = end if cur_end is None else max(cur_end, end)
+    if cur:
+        clusters.append(cur)
+    return sum(sum(c) for c in clusters) / float(len(clusters))
+
+paths = set()                 # every (source, target) with a row
+acc = defaultdict(list)       # (source, target) -> [(start, duration, mbps)]
+unnamed = 0                   # rows naming no host (NO_HEADER, READ_ERROR)
 with open(in_csv) as f:
     for row in csv.DictReader(f):
-        v = row.get("mbps") or ""
-        if v == "":
-            errors += 1
+        s, t = row.get("source", ""), row.get("target", "")
+        if not s or not t:
+            unnamed += 1
+            continue
+        paths.add((s, t))
+        try:
+            v = float(row.get("mbps") or "")
+        except ValueError:
             continue
         try:
-            vals.append((float(v), row.get("source",""), row.get("target","")))
+            d = float(row.get("duration_s") or "0")
         except ValueError:
-            errors += 1
+            d = 0.0
+        acc[(s, t)].append((_row_start(row), d, v))
+
+vals = [(_cell_value(acc[p]), p[0], p[1]) for p in acc]   # (mbps, source, target)
+# A path with rows but no number counts once, as its one -(N) pivot cell.
+errors = len(paths) - len(acc) + unnamed
 
 if not vals:
     print("No measured throughput rows in", in_csv)
@@ -4791,19 +4937,28 @@ hints = []
 p50 = pct(50)
 
 if errors:
+    where = "they show as -(N) cells in the pivot"
+    if unnamed:
+        where = (f"{unnamed} of them from a log that names no host (its status is "
+                 f"in iperf_results.csv), any others as -(N) cells in the pivot")
     hints.append(
-        f"{errors} direction(s) produced no measurement -- they show as -(N) "
-        f"cells in the pivot. `{prog} status` probes daemons, iperf2 and live "
+        f"{errors} direction(s) produced no measurement -- {where}. "
+        f"`{prog} status` probes daemons, iperf2 and live "
         f"progress on every host; `{prog} check-iperf` verifies the installs.")
 
-if p50 > 0 and mbps[0] < 0.5 * p50:
+# "Slow" is against the median; with fewer than three directions the
+# nearest-rank median is the slowest itself, so against the fastest.
+ref, ref_name = (p50, "the median") if n >= 3 else (mbps[-1], "the fastest")
+if ref > 0 and mbps[0] < 0.5 * ref:
     w_v, w_s, w_t = slowest[0]
     hints.append(
         f"the slowest direction ({w_s} -> {w_t} at {w_v:.0f} Mbps) runs below "
-        f"half the median ({p50:.0f} Mbps) -- typically a bad link, duplex "
+        f"half {ref_name} ({ref:.0f} Mbps) -- typically a bad link, duplex "
         f"mismatch, or negotiated speed. Isolate it: put just those two hosts "
         f"in the list and `{prog} run sequential-pair`.")
-elif p50 > 0 and (pct(95) - mbps[0]) < 0.15 * p50:
+# Uniform needs two directions to compare, and is no clean bill of health
+# while any direction produced no measurement.
+elif n >= 2 and not errors and p50 > 0 and (pct(95) - mbps[0]) < 0.15 * p50:
     hints.append(
         f"throughput is uniform across the mesh (spread under 15% of the "
         f"median) -- the fabric is clean at this load. Raise the load: "
@@ -4813,17 +4968,35 @@ elif p50 > 0 and (pct(95) - mbps[0]) < 0.15 * p50:
 # Peak-CPU join: a host pinned near 100% during the test is measuring its
 # own CPU, not the network. cpu_summary.csv is written by parse-cpu; when
 # it is absent (parse-cpu skipped) this section just stays quiet.
+# A host whose busiest single CPU was saturated (softirq at 85% or more,
+# or never more than 15% idle) can cap its numbers while the host as a
+# whole looks idle: on 16 CPUs one full CPU is a sixteenth of the total.
+# Those columns come from mpstat only; a /proc/stat host has them blank,
+# and is judged on peak_total_pct alone.
+def _pct(row, key):
+    try:
+        return float(row.get(key) or "")
+    except ValueError:
+        return None
+
 hot = []
+core_hot = []    # (busiest CPU %, host, softirq %, softirq CPU, idle floor %, peak %)
 if cpu_csv and os.path.exists(cpu_csv):
     try:
         with open(cpu_csv) as f:
             for row in csv.DictReader(f):
-                try:
-                    peak = float(row.get("peak_total_pct") or "")
-                except ValueError:
+                peak = _pct(row, "peak_total_pct")
+                if peak is None:
                     continue
                 if peak >= 85.0:
                     hot.append((peak, row.get("host", "?")))
+                    continue
+                soft = _pct(row, "peak_softirq_pct")
+                floor = _pct(row, "peak_idle_floor_pct")
+                if (soft is not None and soft >= 85.0) or (floor is not None and floor <= 15.0):
+                    busiest = max(soft or 0.0, 100.0 - floor if floor is not None else 0.0)
+                    core_hot.append((busiest, row.get("host", "?"), soft,
+                                     (row.get("peak_softirq_cpu") or "").strip(), floor, peak))
     except OSError:
         pass
 if hot:
@@ -4835,6 +5008,21 @@ if hot:
         f"may be CPU-bound, not network-bound. Check cpu_summary.csv for "
         f"per-core softirq peaks (single-core saturation from unspread NIC "
         f"IRQs is the usual culprit).")
+if core_hot:
+    core_hot.sort(key=lambda x: x[0], reverse=True)
+    _, host, soft, cpu, floor, peak = core_hot[0]
+    if soft is not None and soft >= 85.0:
+        one = f"CPU {cpu}" if cpu else "one CPU"
+        what = f"{one} of {host} reached {soft:.0f}% softirq"
+    else:
+        what = f"one CPU of {host} was never more than {floor:.0f}% idle"
+    more = (f" (and {len(core_hot) - 1} more host(s) with one CPU over 85%)"
+            if len(core_hot) > 1 else "")
+    hints.append(
+        f"{what} while the host as a whole peaked at {peak:.0f}%{more} -- its "
+        f"numbers may be capped by that one CPU, not the network. NIC "
+        f"interrupts that all land on one core (RSS or IRQ affinity) are the "
+        f"usual cause; cpu_summary.csv has the per-core peaks.")
 
 if hints:
     print()
@@ -5931,16 +6119,20 @@ PYEOF
 # process: pull results from the fleet and render the analysis artifacts.
 #   collect-results -> parse-csv -> parse-cpu -> make-pivot -> make-heatmap
 cmd_process() {
+    local rc=0
     cmd_collect_results
     cmd_parse_csv
     cmd_parse_cpu
     cmd_make_pivot
-    cmd_make_heatmap
+    # Its status is process's own (IO-060): the `if` below used to end the
+    # function with 0 when no overlay was asked for, hiding a failure.
+    cmd_make_heatmap || rc=$?
     # Opt-in: only when --overlay (or one of the --overlay-* flags, or
     # $IPERF_OVERLAY) asked for it. `export-overlay` writes it on demand.
     if [ "$IPERF_OVERLAY" = "1" ]; then
-        cmd_export_overlay
+        cmd_export_overlay || rc=$?
     fi
+    return "$rc"
 }
 
 #------------------------------------------------------------------------------
@@ -6457,15 +6649,20 @@ EOF
                 edges=$(( edges + ${GRID_TX_COUNT[$gh]:-0} ))
             done
         fi
-        local seq_secs=$(( edges * IPERF_DURATION ))
-        local par_secs=$(( START_DELAY + IPERF_DURATION ))
+        # A round lasts --duration plus the CPU sampler's tail; parallel
+        # rounds also wait --start-delay, sequential ones start at once.
+        local round=$(( IPERF_DURATION + CPU_SAMPLE_TAIL ))
+        local seq_secs=$(( edges * round ))
+        local par_secs=$(( START_DELAY + round ))
         echo
         echo "Sized for your fleet ($n hosts from ${SERVER_LIST_FILE##*/}):"
         echo "  parallel:        $edges directed tests at once; about ${par_secs}s wall"
-        echo "                   (start-delay $START_DELAY + duration $IPERF_DURATION)"
-        echo "  sequential-pair: $edges tests one at a time; about $(( seq_secs / 60 ))m$(( seq_secs % 60 ))s wall at duration=${IPERF_DURATION}s"
+        echo "                   (start-delay $START_DELAY + duration $IPERF_DURATION + CPU sampler ${CPU_SAMPLE_TAIL}s)"
+        echo "  sequential-pair: $edges tests one at a time, $edges rounds of ${round}s; about $(( seq_secs / 60 ))m$(( seq_secs % 60 ))s wall"
+        echo "                   (duration $IPERF_DURATION + CPU sampler ${CPU_SAMPLE_TAIL}s per round)"
         echo "  rolling:         runs for total-time=${IPERF_TOTAL_TIME}s; each host keeps"
         echo "                   <= host-flows=$IPERF_HOST_FLOWS probe(s) in flight"
+        echo "  (These leave out the time to open each round's SSH sessions.)"
     fi
 }
 

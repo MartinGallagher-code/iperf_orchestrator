@@ -206,6 +206,30 @@ EOF
         || { echo "staggered test_start should average to 40592.00"; return 1; }
 }
 
+test_make_pivot_header_states_the_rule_it_applies() {
+    # IO-050: two flows of a -> b that ran at once (same test_start, as
+    # --host-flows 2 writes them) are added in the cell. The header says
+    # so, not "bytes / run wall-time", and the samples line does not
+    # claim the rows were averaged.
+    mkdir -p "$RESULTS_BASE/$IPERF_RUN_ID"
+    cat > "$RESULTS_BASE/$IPERF_RUN_ID/iperf_results.csv" <<EOF
+timestamp,source,target,status,protocol,duration_s,mbps,pair_a,pair_b,filename,error,test_start
+,a,b,OK,TCP,10,1850.25,a,b,r1,,1000
+,a,b,OK,TCP,10,1850.25,a,b,r2,,1000
+,b,a,OK,TCP,10,1800.00,b,a,r3,,1000
+EOF
+    run_orch make-pivot >/dev/null 2>&1
+    local pivot="$RESULTS_BASE/$IPERF_RUN_ID/iperf_pivot.txt"
+    grep -q "3700.50" "$pivot" || { echo "expected the sum 3700.50"; cat "$pivot" >&2; return 1; }
+    local header; header=$(sed -n '1,/^$/p' "$pivot")
+    assert_not_contains "$header" "run wall-time" "the header describes a rule make-pivot does not apply" || return 1
+    assert_contains "$header" "overlapped in time are added" || return 1
+    assert_contains "$header" "at different times are averaged" || return 1
+    local last; last=$(tail -n1 "$pivot")
+    assert_contains "$last" "Samples per cell: min=1 max=2" || return 1
+    assert_not_contains "$last" "mean of N samples" "two flows at once were added, not averaged" || return 1
+}
+
 test_make_pivot_parallel_header_comes_from_csv_not_env() {
     # The "Parallel: N" line in the pivot header must reflect what
     # actually ran (recorded in iperf_results.csv parallel_streams),
@@ -243,6 +267,60 @@ EOF
     grep -qE "Port:[[:space:]]+7777" "$pivot" || {
         echo "Port should be 7777 from CSV"; grep "Port" "$pivot" >&2; return 1
     }
+}
+
+test_make_pivot_leaves_out_sums_of_cells_measured_apart() {
+    # IO-063: in sequential-pair (and sequential-host, rolling) each cell
+    # comes from a different round, so adding them up is not bandwidth.
+    # The incoming totals and the fleet aggregate are left out, and a
+    # line says why; parallel keeps both.
+    prep_csv
+    local pivot="$RESULTS_BASE/$IPERF_RUN_ID/iperf_pivot.txt" mode
+    for mode in sequential-pair sequential-host rolling; do
+        echo "$mode" > "$RESULTS_BASE/$IPERF_RUN_ID/.run_mode"
+        run_orch make-pivot >/dev/null 2>&1
+        assert_not_contains "$(cat "$pivot")" "total Mbps received" "$mode: incoming totals" || return 1
+        assert_not_contains "$(cat "$pivot")" "Fleet aggregate bandwidth" "$mode: fleet aggregate" || return 1
+        assert_contains "$(cat "$pivot")" "left out: in $mode mode" "$mode: say why" || return 1
+    done
+    echo parallel > "$RESULTS_BASE/$IPERF_RUN_ID/.run_mode"
+    run_orch make-pivot >/dev/null 2>&1
+    assert_contains "$(cat "$pivot")" "total Mbps received" "parallel keeps the incoming totals" || return 1
+    assert_contains "$(cat "$pivot")" "Fleet aggregate bandwidth" "parallel keeps the fleet aggregate" || return 1
+    assert_not_contains "$(cat "$pivot")" "left out" || return 1
+}
+
+test_make_pivot_keeps_the_single_server_targets_incoming_total() {
+    # IO-063: --single-server is recorded as sequential-host, but its one
+    # target column was measured at once (all -> one), so its incoming
+    # total is bandwidth and stays.
+    mkdir -p "$RESULTS_BASE/$IPERF_RUN_ID"
+    cat > "$RESULTS_BASE/$IPERF_RUN_ID/iperf_results.csv" <<EOF
+timestamp,source,target,status,protocol,duration_s,mbps,pair_a,pair_b,filename,error,test_start
+,b,a,OK,TCP,10,4000,b,a,r1,,1000
+,c,a,OK,TCP,10,3000,c,a,r2,,1000
+EOF
+    echo sequential-host > "$RESULTS_BASE/$IPERF_RUN_ID/.run_mode"
+    run_orch make-pivot >/dev/null 2>&1
+    local pivot="$RESULTS_BASE/$IPERF_RUN_ID/iperf_pivot.txt"
+    grep -qE '^  a[[:space:]]+7000\.00 Mbps' "$pivot" || {
+        echo "expected a's incoming total 7000.00" >&2; cat "$pivot" >&2; return 1; }
+    assert_not_contains "$(cat "$pivot")" "left out" || return 1
+}
+
+test_make_pivot_counts_the_hosts_in_its_grid() {
+    # IO-058: Hosts: is the number of hosts in the grid below it, not
+    # the length of the server list in force (or 0 without one).
+    prep_csv
+    local pivot="$RESULTS_BASE/$IPERF_RUN_ID/iperf_pivot.txt"
+    write_server_list a b >/dev/null
+    run_orch make-pivot >/dev/null 2>&1
+    grep -qE 'Hosts: 3$' "$pivot" || {
+        echo "a list of 2, a grid of 3: expected Hosts: 3" >&2; grep 'Hosts:' "$pivot" >&2; return 1; }
+    rm -f "$IPERF_SERVERS"
+    IPERF_SERVERS="" run_orch make-pivot >/dev/null 2>&1
+    grep -qE 'Hosts: 3$' "$pivot" || {
+        echo "no list, a grid of 3: expected Hosts: 3" >&2; grep 'Hosts:' "$pivot" >&2; return 1; }
 }
 
 test_make_pivot_shows_gbs_alongside_mbps() {
@@ -364,6 +442,104 @@ test_make_heatmap_produces_png_or_skips_cleanly() {
     [ -f "$RESULTS_BASE/$IPERF_RUN_ID/iperf_heatmap.png" ] || return 1
 }
 
+# have_heatmap_libs: true where make-heatmap can draw (numpy, matplotlib;
+# matplotlib brings Pillow, which png_title reads with).
+have_heatmap_libs() {
+    python3 -c 'import matplotlib, numpy, PIL' >/dev/null 2>&1
+}
+
+# png_title PNG: the title make-heatmap stores in the PNG's metadata.
+png_title() {
+    python3 -c 'import sys; from PIL import Image; print(Image.open(sys.argv[1]).text.get("Title", ""))' "$1"
+}
+
+test_make_heatmap_title_says_partial_mesh() {
+    # IO-047: hosts a, b and c, with no row for c -> a. The picture's
+    # title does not call it a full mesh; with every pair it does.
+    if ! have_heatmap_libs; then
+        echo "    SKIP test_make_heatmap_title_says_partial_mesh: matplotlib/numpy not installed"
+        return 0
+    fi
+    prep_csv
+    local csv="$RESULTS_BASE/$IPERF_RUN_ID/iperf_results.csv"
+    run_orch make-heatmap
+    assert_status 0 "$RUN_RC" || return 1
+    local png="$RESULTS_BASE/$IPERF_RUN_ID/iperf_heatmap.png" title
+    title=$(png_title "$png")
+    assert_contains "$title" "iperf2 full-mesh throughput" "every pair has a row" || return 1
+
+    grep -v '^20260101120000,c,a,' "$csv" > "$csv.new" && mv "$csv.new" "$csv"
+    rm -f "$png"
+    run_orch make-heatmap
+    assert_status 0 "$RUN_RC" "make-heatmap should draw a partial mesh" || return 1
+    title=$(png_title "$png")
+    assert_not_contains "$title" "full-mesh" "5 of 6 directions is not a full mesh" || return 1
+    assert_contains "$title" "partial mesh: 5 of 6 directions" || return 1
+}
+
+test_make_heatmap_title_duration_comes_from_the_csv() {
+    # IO-056: a 10-second run drawn again with --duration 60 in force. The
+    # title gives the run's duration (as make-pivot's header does), not
+    # the setting; a CSV with no duration gives "?", not the setting.
+    if ! have_heatmap_libs; then
+        echo "    SKIP test_make_heatmap_title_duration_comes_from_the_csv: matplotlib/numpy not installed"
+        return 0
+    fi
+    prep_csv
+    local csv="$RESULTS_BASE/$IPERF_RUN_ID/iperf_results.csv"
+    local png="$RESULTS_BASE/$IPERF_RUN_ID/iperf_heatmap.png" title
+    run_orch --duration 60 make-heatmap
+    assert_status 0 "$RUN_RC" || return 1
+    title=$(png_title "$png")
+    assert_contains "$title" "duration=10s" "the run's duration" || return 1
+    assert_not_contains "$title" "duration=60s" "not the --duration in force" || return 1
+
+    # No duration_s in any row.
+    sed -i 's/^\(20260101120000,[a-c],[a-c],OK,TCP\),10,/\1,,/' "$csv"
+    IPERF_DURATION=60 run_orch make-heatmap
+    assert_status 0 "$RUN_RC" || return 1
+    title=$(png_title "$png")
+    assert_contains "$title" "duration=?" "no duration in the CSV" || return 1
+    assert_not_contains "$title" "duration=60" || return 1
+}
+
+# bare_python: a Python that sees no installed packages (-S skips
+# site-packages), so numpy and matplotlib are missing wherever this runs.
+bare_python() {
+    printf '#!/bin/sh\nexec python3 -S "$@"\n' > "$TEST_TMPDIR/bare-python"
+    chmod +x "$TEST_TMPDIR/bare-python"
+    printf '%s' "$TEST_TMPDIR/bare-python"
+}
+
+test_make_heatmap_exits_1_when_a_package_is_missing() {
+    # IO-060: a missing numpy or matplotlib is no usage error (2); it
+    # exits 1, with the same message and no PNG.
+    prep_csv
+    local py; py=$(bare_python)
+    run_orch --python "$py" make-heatmap
+    assert_status 1 "$RUN_RC" "a missing package is not a refused setting" || return 1
+    assert_contains "$RUN_OUT" "Missing Python package" || return 1
+    [ ! -f "$RESULTS_BASE/$IPERF_RUN_ID/iperf_heatmap.png" ] || {
+        echo "PNG should not exist when numpy/matplotlib are missing" >&2; return 1; }
+}
+
+test_process_exits_1_when_a_heatmap_package_is_missing() {
+    # IO-060: process ends with make-heatmap, and exits 1 with it.
+    install_fake_ssh
+    write_server_list a b >/dev/null
+    mkdir -p "$RESULTS_BASE/$IPERF_RUN_ID"
+    cat > "$RESULTS_BASE/$IPERF_RUN_ID/iperf_test_a_to_b_${IPERF_RUN_ID}.log" <<EOF
+# pair_a=a pair_b=b duration=10 port=5001 parallel=1 test_start=1700000000
+20260101120000.000,10.0.0.1,54321,10.0.0.2,5001,3,0.0-10.0,12500000000,10000000000
+EOF
+    local py; py=$(bare_python)
+    PATH="$FAKE_BIN:$PATH" run_orch --python "$py" process
+    assert_contains "$RUN_OUT" "Wrote $RESULTS_BASE/$IPERF_RUN_ID/iperf_pivot.txt" \
+        "process should get as far as the heatmap" || return 1
+    assert_contains "$RUN_OUT" "Missing Python package" || return 1
+    assert_status 1 "$RUN_RC" "process should exit 1, as make-heatmap does" || return 1
+}
+
 test_make_heatmap_missing_dependency_message() {
     # The wrapper now propagates the embedded Python's exit code, so
     # we expect a non-zero status, the dep-missing diagnostic, no PNG,
@@ -394,13 +570,21 @@ run_test test_make_pivot_sums_concurrent_flows
 run_test test_make_pivot_averages_sequential_flows
 run_test test_make_pivot_never_sums_untimed_rows
 run_test test_make_pivot_uses_test_start_for_overlap
+run_test test_make_pivot_header_states_the_rule_it_applies
 run_test test_make_pivot_parallel_header_comes_from_csv_not_env
 run_test test_make_pivot_duration_and_port_come_from_csv_not_env
+run_test test_make_pivot_leaves_out_sums_of_cells_measured_apart
+run_test test_make_pivot_keeps_the_single_server_targets_incoming_total
+run_test test_make_pivot_counts_the_hosts_in_its_grid
 run_test test_make_pivot_shows_gbs_alongside_mbps
 run_test test_make_pivot_source_bindings_section_when_bind_data_present
 run_test test_make_pivot_no_source_bindings_section_when_unused
 run_test test_make_heatmap_requires_csv
 run_test test_make_heatmap_produces_png_or_skips_cleanly
+run_test test_make_heatmap_title_says_partial_mesh
+run_test test_make_heatmap_title_duration_comes_from_the_csv
+run_test test_make_heatmap_exits_1_when_a_package_is_missing
+run_test test_process_exits_1_when_a_heatmap_package_is_missing
 run_test test_make_heatmap_missing_dependency_message
 
 report_tests

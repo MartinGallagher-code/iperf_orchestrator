@@ -476,6 +476,7 @@ Since 2.9.0 a host failure shows in the exit status, not only in a `WARN` line, 
 - `run-tests` exits **1** without running a round when `distribute-scripts` failed on any host, unless `--keep-going`.
 - `all` (and so `run`) and `start` stop with exit 1 at the first step with a host failure, unless `--keep-going`; for `all` that is `check-iperf` when a host is not ready, before any daemon is started (up to 2.13.2 the checks never failed, and it stopped a step later, at `start-servers`). `clean` exits 1 when a host still has leftovers.
 - `summarize` and `process` go on to analyse whatever `collect-results` brought back. A host that could not be collected from does not by itself make them fail; the `WARN` line names it, and the analysis steps fail as before when there is nothing to analyse.
+- `make-heatmap` exits **1** when its Python cannot import numpy or matplotlib (it exited 2, the status of a refused setting, before), and `process`, which ends with `make-heatmap`, exits 1 with it (it used to exit 0 unless `--overlay` was on).
 - A setting refused at startup exits **2**: a number that is not one, a value outside the characters in **Values that are refused**, an unknown flag or command. Anything else refused before a host is contacted (a missing server list, a host name that cannot be one, a `--remote-dir` the tool will not delete) exits **1**.
 
 #### `--dry-run`, `--verbose`, `--quiet`
@@ -496,11 +497,18 @@ A dry run contacts no host and changes nothing under `RESULTS_BASE`. Its `DRY-RU
 
 | Mode | What runs concurrently | Wall-clock at N=100, DUR=10 | When to use |
 |---|---|---|---|
-| `parallel` (default) | all hosts launch all of their clients at once after a synchronized start | ~1 × DURATION (~50s) | fabric stress testing: load everything at once and see what breaks |
-| `sequential-host` | one host at a time runs all of its clients in parallel | ~N × DURATION (~17 min) | clean numbers per host without inter-host interference |
-| `sequential-host --single-server HOST` | every *other* host targets just HOST, simultaneously (all→one) | ~1 × DURATION | incast: what one server's inbound looks like with the whole fleet converging on it |
-| `sequential-pair` | exactly one connection on the wire at any moment | ~N(N-1) × DURATION (~28 hr) | cleanest possible per-pair numbers; usually overkill |
+| `parallel` (default) | all hosts launch all of their clients at once after a synchronized start | START_DELAY + DURATION + 4 s (~44s) | fabric stress testing: load everything at once and see what breaks |
+| `sequential-host` | one host at a time runs all of its clients in parallel | ~N × (DURATION + 4 s) (~23 min) | clean numbers per host without inter-host interference |
+| `sequential-host --single-server HOST` | every *other* host targets just HOST, simultaneously (all→one) | START_DELAY + DURATION + 4 s (~44s) | incast: what one server's inbound looks like with the whole fleet converging on it |
+| `sequential-pair` | exactly one connection on the wire at any moment | ~N(N-1) × (DURATION + 4 s) (~38 h 30 min) | cleanest possible per-pair numbers; usually overkill |
 | `rolling` | each host independently picks its least-tested peer, runs one short iperf, repeats for `--total-time`; up to `--host-flows` concurrent flows per host | bounded by `--total-time` | only practical mode at very large N: per-host load is `--host-flows`, independent of fleet size |
+
+Each round lasts at least DURATION + 4 seconds, because every run script
+samples the CPU for that long and waits for the sampler before it ends;
+`parallel` and `--single-server` rounds also wait START_DELAY (default 30)
+for their synchronized start, and sequential rounds start at once. The
+figures leave out the time to open each round's SSH sessions. `hints` works
+out the same sums for your own fleet and settings.
 
 Every iperf client is additionally wrapped in a hard per-test time limit
 (coreutils `timeout` on the remote host, when present): iperf2's `-t` bounds
@@ -544,7 +552,7 @@ row enables. `create-scripts` logs the resulting client load (min / max /
 mean) so you can confirm the fan-out before the run starts.
 
 ### CPU sampling
-Each host runs `mpstat -P ALL 1 N` in the background, started right before iperf and running for `DURATION + 4` seconds. The fallback (`/proc/stat` deltas) kicks in if mpstat isn't installed; the parser detects which format it's reading.
+Each host runs `mpstat -P ALL 1 N` in the background, started right before iperf and running for `DURATION + 4` seconds; the run script waits for it, so every round lasts at least that long. The fallback (`/proc/stat` deltas) kicks in if mpstat isn't installed; the parser detects which format it's reading.
 
 The bar chart annotates each host's bar with peak CPU. Three patterns to watch for:
 
@@ -565,10 +573,10 @@ Cell annotations, axis labels, and figure size adapt to N:
 
 | N | Cell labels | Axis labels | Bar value labels | Figure size |
 |---|---|---|---|---|
-| ≤ 30 | yes | every host | yes | scales linearly |
-| 31–50 | no | every host | yes | scales linearly |
-| 51–60 | no | every host (smaller font) | no | capped |
-| > 60 | no | every Nth (~30 shown total) | no | capped at 36×32 inches |
+| ≤ 30 | yes | every host, 10 pt | yes | scales linearly |
+| 31–50 | no | every host, smaller font (8 pt) | yes | scales linearly |
+| 51–60 | no | every host, 8 pt | no | capped |
+| > 60 | no | every Nth (~30 shown total), 6 pt | no | capped at 36×32 inches |
 
 At N=100 the heatmap renders as a ~280KB PNG in a few seconds, with slow hosts visible as red rows and columns.
 
@@ -646,13 +654,75 @@ them with a carriage return and a line feed, so a script reading the last
 column (`test_start`, `filename`) got a stray `\r`; `make-pivot`,
 `make-heatmap`, `results-summary` and `export-overlay` read either.
 
+### Pivot reading
+- **Rows = source**, **columns = target**, as in the heatmap.
+- The header's mode, duration, port and streams come from the run (its
+  `.run_mode` and the CSV), not from the settings in force. `Hosts:` is the
+  number of hosts in the grid: `make-pivot` draws every host the CSV names,
+  whatever server list is in force (`parse-csv` is the step that filters by
+  the list).
+- A cell is a rate: each test's Mb/s as iperf2 reported it, over that test's
+  own duration. Tests on the same path that overlapped in time are added
+  (the flows of `--host-flows`, which ran at once); tests at different times
+  are averaged (`rolling`'s repeated probes). Nothing is divided by the run's
+  wall time. When a cell has more than one row, the last line
+  (`Samples per cell`) counts them; the header says how they were combined.
+- The title says `full-mesh` only when every directed pair of the table's
+  hosts has a row in the CSV. Otherwise it says how many directions were
+  tested, for example `partial mesh: 5 of 6 directions`: a pair grid that
+  blanks a direction, a `--single-server` run and a short `rolling` run all
+  leave pairs out.
+- A cell with no number has one of three marks, and the legend under the
+  header names each: `-` is the diagonal (a host does not test itself);
+  `n/t` is a pair with no row in the CSV, so not tested (not planned, or its
+  log never came back); `-(N)` is a pair with N rows, none with a number (the
+  test ran and failed).
+- Under the grid, the per-host incoming totals (each column added up) and the
+  fleet aggregate (every cell added up) are bandwidth only when their cells
+  were measured at once: in `parallel`, and in a `--single-server` run, whose
+  one column is its target's. In `sequential-host`, `sequential-pair` and
+  `rolling` the cells come from different rounds, so `make-pivot` leaves both
+  out and says why. A run whose mode is not recorded keeps them.
+
 ### Heatmap reading
 - **Rows = source** (sender direction)
 - **Columns = target** (receiver direction)
 - Cell `(A, B)` is the throughput of A's test to B (in `parallel` mode, measured while B was sending to A at the same time)
 - A row that's all red → that host has bad outbound
 - A column that's all red → that host has bad inbound
+- A cell with no number is light grey on the diagonal, white where the pair
+  was not tested, and dark grey where every attempt failed (`-(N)` in the
+  pivot); a key above the grid says which is which, and with cell labels each
+  carries the pivot's mark. The title says `full-mesh` only when the pivot's
+  does.
+- The title's mode and duration describe the run (its `.run_mode`, and the
+  `duration_s` most of the CSV's rows have), as the pivot's header does, not
+  the settings in force when the picture is drawn; `duration=?` when the CSV
+  has none. The title is also stored in the PNG's metadata (`Title`).
 - The bar chart underneath ranks hosts by mean outgoing Mbps with peak CPU% labeled when available
+
+### `results-summary`
+- It works out one value per directed path by the pivot's rule (overlapping
+  tests added, tests at different times averaged), so its count of
+  "measured directions", its centiles, mean and "Slowest 5" are over the
+  pivot's cells, not over CSV rows: a `--host-flows 2` run counts each path
+  once, at the sum of its two flows, and a `rolling` run counts each path
+  once, at the mean of its probes.
+- "errored/missing" counts each path with rows but no number once (its one
+  `-(N)` cell in the pivot), and each row that names no host (a log with no
+  header, or one that could not be read).
+- "What next" turns the numbers into the next command. Directions with no
+  measurement send you to `status` and `check-iperf`. A slowest direction
+  below half the median (below half the fastest, when fewer than three
+  directions were measured) is named, with the advice to run that pair alone
+  in `sequential-pair`. A spread under 15% of the median suggests raising the
+  load, but only when at least two directions were measured and none failed:
+  a run with a failed direction is never called clean. A host whose CPU
+  peaked at 85% or more is named as possibly CPU-bound; so is a host whose
+  busiest single CPU was saturated (`peak_softirq_pct` at 85% or more, naming
+  the CPU, or `peak_idle_floor_pct` at 15% or less) while the host as a whole
+  looked idle. The per-core columns come from `mpstat`; a host sampled from
+  `/proc/stat` is judged on `peak_total_pct` alone.
 
 <!-- docs:end -->
 ---
@@ -1048,7 +1118,7 @@ The bash script runs locally only; on remote hosts the only assumption is iperf2
 ### What CPU sampling reveals
 The most common surprise on first runs: the heatmap shows a host with low throughput, you assume the network is bad, then `cpu_summary.csv` shows that host pegged at 100% CPU during the test. The throughput number was measuring the CPU, not the fabric. The peak %CPU annotation on the bar chart exists to surface this immediately rather than letting you misread the heatmap.
 
-A second common surprise: `peak_total_pct` is 30% but `peak_softirq_pct` is 100% on core 0. The box-wide CPU looks fine, but RSS is hashing every flow to the same core. This is invisible without per-core data, which is why `mpstat -P ALL` is preferred over the `/proc/stat` fallback.
+A second common surprise: `peak_total_pct` is 30% but `peak_softirq_pct` is 100% on core 0. The box-wide CPU looks fine, but RSS is hashing every flow to the same core. This is invisible without per-core data, which is why `mpstat -P ALL` is preferred over the `/proc/stat` fallback; with it, `results-summary`'s "What next" names such a host and its CPU.
 
 <!-- docs:end -->
 ---
@@ -1057,8 +1127,8 @@ A second common surprise: `peak_total_pct` is 30% but `peak_softirq_pct` is 100%
 ## Limitations and known gaps
 
 - **No automatic retry on transient SSH failures.** If `start-servers` fails on one host, the orchestrator reports it and moves on (`all` aborts unless `--keep-going` is passed). Re-run the subcommand to pick up stragglers.
-- **`sequential-pair` at N=100 takes ~28 hours.** The cleanest mode is also the slowest: it runs all `N(N-1)` directed tests one at a time. If you want sequential-pair-quality numbers in less time, the right approach is round-robin tournament scheduling (pack the `N(N-1)` directed edges into ~N-1 rounds where every host sends at most one flow and receives at most one per round). Not implemented; would be moderate complexity.
-- **Heatmap above ~60 hosts loses cell labels.** This is by design — they're unreadable at that density — but it means you have to read the colormap or the CSV for exact values.
+- **`sequential-pair` at N=100 takes ~38.5 hours.** The cleanest mode is also the slowest: it runs all `N(N-1)` directed tests one at a time. If you want sequential-pair-quality numbers in less time, the right approach is round-robin tournament scheduling (pack the `N(N-1)` directed edges into ~N-1 rounds where every host sends at most one flow and receives at most one per round). Not implemented; would be moderate complexity.
+- **Heatmap above 30 hosts loses the numbers in its cells.** This is by design — they're unreadable at that density — but it means you have to read the colormap or the CSV for exact values.
 - **Asymmetric NIC speeds aren't auto-handled.** If half your fleet is 1G and half is 10G, the heatmap colormap is dominated by the 10G hosts and the 1G hosts all look very red. Acceptable for our use case ("uniform fleet"); for a heterogeneous fleet you'd want per-pair expected-bandwidth normalization.
 - **No UDP testing.** Fabric stress testing usually wants TCP because that's what real workloads do; if you specifically need UDP loss/jitter measurements, the iperf invocation in the generated run script needs `-u` and the parser needs to read different CSV columns.
 
@@ -1088,7 +1158,7 @@ A second common surprise: `peak_total_pct` is 30% but `peak_softirq_pct` is 100%
 
 **Heatmap shows surprisingly low numbers everywhere.** Look at `cpu_summary.csv`. If `peak_total_pct` is near 100%, you're CPU-bound, not network-bound. Possible fixes: bigger hosts, more cores, RSS tuning, or run in `sequential-host` mode to see what each host can do without contention.
 
-**`make-heatmap` errors out with `Missing Python package`.** `pip install matplotlib numpy` (or your distro's equivalent). Only the `make-heatmap` step needs these — the other steps work without them. Run `./iperf-orchestrator.sh doctor` to get a single report of every missing local prerequisite plus install hints.
+**`make-heatmap` errors out with `Missing Python package` (exit 1).** `pip install matplotlib numpy` (or your distro's equivalent). Only the `make-heatmap` step needs these — the other steps work without them. Run `./iperf-orchestrator.sh doctor` to get a single report of every missing local prerequisite plus install hints.
 
 **Every host fails with a password prompt or `Permission denied`.** The orchestrator connects with `BatchMode=yes` and never distributes keys itself. Set up key-based SSH first, e.g. `for h in $(grep -v '^#' servers.txt); do ssh-copy-id "$h"; done`.
 

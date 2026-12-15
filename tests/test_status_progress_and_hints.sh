@@ -135,6 +135,65 @@ test_summary_hints_flag_cpu_bound_hosts() {
     assert_contains "$RUN_OUT" "CPU-bound" || return 1
 }
 
+# one_line TEXT: TEXT with its line breaks and runs of spaces folded, so
+# a wrapped hint can be matched whole.
+one_line() { printf '%s' "$1" | tr -s ' \n' '  '; }
+
+test_summary_hints_flag_the_slower_of_two_directions() {
+    # IO-052: with two directions the nearest-rank median is the slower
+    # one, so "below half the median" could never fire. One direction at
+    # a third of the other is flagged against the fastest.
+    _write_results_csv h1 h2 4885 h2 h1 13966
+    run_orch results-summary
+    assert_status 0 "$RUN_RC" || return 1
+    local out; out=$(one_line "$RUN_OUT")
+    assert_contains "$out" "What next:" || return 1
+    assert_contains "$out" "the slowest direction (h1 -> h2 at 4885 Mbps) runs below half the fastest (13966 Mbps)" || return 1
+}
+
+test_summary_hints_do_not_call_a_fabric_with_a_failure_clean() {
+    # IO-052: one direction measured, the other produced no number. The
+    # spread of one value is 0, but that is no clean fabric.
+    _write_results_csv h1 h2 1000 h2 h1 ""
+    run_orch results-summary
+    assert_status 0 "$RUN_RC" || return 1
+    local out; out=$(one_line "$RUN_OUT")
+    assert_contains "$out" "1 direction(s) produced no measurement" || return 1
+    assert_not_contains "$out" "the fabric is clean" || return 1
+}
+
+_write_cpu_summary() {
+    # _write_cpu_summary <cpu_summary.csv data rows>...
+    mkdir -p "$RESULTS_BASE/test-run"
+    {
+        echo "host,source,n_cpus,peak_total_pct,mean_total_pct,peak_softirq_pct,peak_softirq_cpu,peak_sys_pct,peak_user_pct,peak_idle_floor_pct,filename"
+        printf '%s\n' "$@"
+    } > "$RESULTS_BASE/test-run/cpu_summary.csv"
+}
+
+test_summary_hints_flag_one_saturated_cpu() {
+    # IO-053: h2's CPU 0 spent 97.77% in softirq while the host as a whole
+    # peaked at 19.52%. The whole-host rule (85%) misses it; the per-core
+    # columns do not.
+    _write_results_csv h1 h2 1000.0 h2 h1 995.0
+    _write_cpu_summary "h2,mpstat,16,19.52,14.2,97.77,0,9.64,3.56,1.53,cpu_h2.log"
+    run_orch results-summary
+    local out; out=$(one_line "$RUN_OUT")
+    assert_contains "$out" "CPU 0 of h2 reached 98% softirq" || return 1
+    assert_contains "$out" "the host as a whole peaked at 20%" || return 1
+    assert_contains "$out" "may be capped by that one CPU" || return 1
+}
+
+test_summary_hints_judge_a_proc_stat_host_on_the_whole_host() {
+    # IO-053: a /proc/stat host has no per-core columns; at 40% for the
+    # whole host it gets no CPU hint.
+    _write_results_csv h1 h2 1000.0 h2 h1 995.0
+    _write_cpu_summary "h2,proc_stat,,40.0,30.0,,,10.0,20.0,,cpu_h2.log"
+    run_orch results-summary
+    assert_status 0 "$RUN_RC" || return 1
+    assert_not_contains "$RUN_OUT" "cpu_summary.csv" "no CPU hint for a 40% /proc/stat host" || return 1
+}
+
 test_summary_stats_still_lead_the_output() {
     _write_results_csv h1 h2 500.0 h2 h1 400.0
     run_orch results-summary
@@ -151,6 +210,10 @@ run_test test_status_mentions_plan_file_state
 run_test test_summary_hints_flag_a_slow_outlier_pair
 run_test test_summary_hints_suggest_raising_a_clean_load
 run_test test_summary_hints_flag_cpu_bound_hosts
+run_test test_summary_hints_flag_the_slower_of_two_directions
+run_test test_summary_hints_do_not_call_a_fabric_with_a_failure_clean
+run_test test_summary_hints_flag_one_saturated_cpu
+run_test test_summary_hints_judge_a_proc_stat_host_on_the_whole_host
 run_test test_summary_stats_still_lead_the_output
 
 report_tests
