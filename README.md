@@ -216,6 +216,17 @@ nothing, and `start-servers --version` prints the version and contacts no host.
 stopped every daemon, and `run --help` was refused as an unknown argument.)
 After a `--` they are the command's own arguments.
 
+A command takes only the arguments shown above, and refuses anything else
+before it contacts a host or writes a file, with exit status 1: a host name,
+a stray word, or a global flag misspelt after the command.
+`stop-servers node03` stops with `stop-servers: unknown argument: node03
+(stop-servers takes no arguments)`, and `check-iperf --typo` names the
+command as well as the flag. `run-tests` takes one mode at most, so
+`run-tests parallel rolling` and `run-tests parallel --for 60` (`--for`
+belongs to `run`) are refused too. `help`, `help-advanced` and `version` run
+whatever follows them. (2.13.2 and earlier dropped such words unseen and did
+the whole job: `stop-servers node03` stopped the daemon on every host.)
+
 The orchestrator is **stateless**: nothing persists between invocations except the contents of the results directory. `status` derives state by probing hosts directly. Server lists are passed via `--servers`/`IPERF_SERVERS`/`./servers.txt` — or carried by the plan file. Each pipeline run creates a fresh `<results>/<run-id>/` directory; `<results>/latest` is updated to point at the most recent one.
 
 ### The plan file

@@ -240,6 +240,56 @@ test_other_commands_still_refuse_them() {
     assert_contains "$RUN_OUT" "plan file not found: nope.conf" || return 1
 }
 
+# ---- Commands refuse arguments they do not take (IO-035) ---------------------
+#
+# 2.13.2 called most commands without their arguments, so a host name or a
+# misspelt flag after one was dropped and the command did its whole job:
+# `stop-servers node03` stopped the daemon on every host.
+
+test_commands_that_take_no_arguments_refuse_one() {
+    _fleet_for_help
+    local args
+    for args in "stop-servers node03" "check-iperf --typo" "make-pivot extra"; do
+        : > "$FAKE_SSH_LOG"
+        # shellcheck disable=SC2086
+        PATH="$FAKE_BIN:$PATH" run_orch $args
+        assert_status 1 "$RUN_RC" "$args should be refused" || return 1
+        assert_contains "$RUN_OUT" "${args%% *}: unknown argument: ${args#* } (${args%% *} takes no arguments)" || return 1
+        assert_eq "" "$(cat "$FAKE_SSH_LOG")" "$args must contact no host" || return 1
+    done
+}
+
+test_run_tests_refuses_a_second_word() {
+    _fleet_for_help
+    local args word
+    for args in "parallel --for 60" "parallel rolling"; do
+        : > "$FAKE_SSH_LOG"
+        word=${args#parallel }; word=${word%% *}
+        # shellcheck disable=SC2086
+        PATH="$FAKE_BIN:$PATH" run_orch --start-delay 0 --duration 1 run-tests $args
+        assert_status 1 "$RUN_RC" "run-tests $args should be refused" || return 1
+        assert_contains "$RUN_OUT" "run-tests: unknown argument: $word " || return 1
+        assert_eq "" "$(cat "$FAKE_SSH_LOG")" "run-tests $args must contact no host" || return 1
+    done
+}
+
+test_run_tests_still_takes_a_mode_and_keep_going() {
+    _fleet_for_help
+    PATH="$FAKE_BIN:$PATH" run_orch --start-delay 0 --duration 1 run-tests parallel --keep-going
+    assert_status 0 "$RUN_RC" "run-tests parallel --keep-going: $RUN_OUT" || return 1
+    assert_not_contains "$RUN_OUT" "unknown argument" || return 1
+    assert_contains "$RUN_OUT" "Mode: parallel" || return 1
+}
+
+test_help_and_version_still_run_whatever_follows() {
+    run_orch version extra
+    assert_status 0 "$RUN_RC" "version extra" || return 1
+    assert_contains "$RUN_OUT" "iperf-orchestrator " || return 1
+    run_orch help extra
+    assert_status 0 "$RUN_RC" "help extra" || return 1
+    assert_contains "$RUN_OUT" "USAGE:" || return 1
+}
+
 run_test test_help_with_no_args_prints_first_run_banner
 run_test test_help_explicit_subcommand
 run_test test_help_dash_h_flag
@@ -264,5 +314,9 @@ run_test test_help_advanced_shows_and_flags_a_refused_number
 run_test test_help_advanced_marks_a_missing_plan_not_found
 run_test test_help_flag_runs_with_a_bad_number_in_the_cwd_plan
 run_test test_other_commands_still_refuse_them
+run_test test_commands_that_take_no_arguments_refuse_one
+run_test test_run_tests_refuses_a_second_word
+run_test test_run_tests_still_takes_a_mode_and_keep_going
+run_test test_help_and_version_still_run_whatever_follows
 
 report_tests

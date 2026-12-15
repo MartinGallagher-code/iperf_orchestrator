@@ -2938,7 +2938,12 @@ cmd_run_tests() {
     for a in "$@"; do
         case "$a" in
             --keep-going) kg=1 ;;
-            *) [ -n "$mode" ] || mode="$a" ;;
+            # One mode at most, as with run and start; any other word is
+            # refused, not dropped (IO-035).
+            parallel|sequential-host|sequential-pair|rolling)
+                [ -z "$mode" ] || die "run-tests: unknown argument: $a (a mode was already given: $mode)"
+                mode="$a" ;;
+            *) die "run-tests: unknown argument: $a (expected a mode and/or --keep-going)" ;;
         esac
     done
     mode="${mode:-${IPERF_MODE:-parallel}}"
@@ -6743,6 +6748,18 @@ fi
 case "$cmd" in
     ""|help|-h|--help|help-advanced|--help-advanced|version|--version) ;;
     *) _validate_values ;;
+esac
+
+# A command that takes no arguments refuses any it is given (IO-035), before
+# it contacts a host or writes a file: `stop-servers node03` stopped the
+# daemon on every host, and a global flag misspelt after the command was
+# dropped unseen. help, help-advanced and version run whatever follows them.
+case "$cmd" in
+    summarize|stop|hints|check-iperf|check-servers|start-servers|\
+    create-scripts|distribute-scripts|collect-results|stop-servers|\
+    parse-csv|parse-cpu|make-pivot|make-heatmap|process|doctor|\
+    results-summary|export-overlay)
+        [ $# -eq 0 ] || die "$cmd: unknown argument: $1 ($cmd takes no arguments)" ;;
 esac
 
 case "$cmd" in
