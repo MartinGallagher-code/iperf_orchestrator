@@ -648,6 +648,12 @@ column (`test_start`, `filename`) got a stray `\r`; `make-pivot`,
 
 ### Pivot reading
 - **Rows = source**, **columns = target**, as in the heatmap.
+- A cell is a rate: each test's Mb/s as iperf2 reported it, over that test's
+  own duration. Tests on the same path that overlapped in time are added
+  (the flows of `--host-flows`, which ran at once); tests at different times
+  are averaged (`rolling`'s repeated probes). Nothing is divided by the run's
+  wall time. When a cell has more than one row, the last line
+  (`Samples per cell`) counts them; the header says how they were combined.
 - The title says `full-mesh` only when every directed pair of the table's
   hosts has a row in the CSV. Otherwise it says how many directions were
   tested, for example `partial mesh: 5 of 6 directions`: a pair grid that

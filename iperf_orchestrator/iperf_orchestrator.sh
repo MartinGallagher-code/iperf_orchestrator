@@ -4207,17 +4207,14 @@ def _ts(s):
     except Exception:
         return None
 
-# Cell value semantics: time-averaged directional Mbps, computed as
-# sum(mbps_i * duration_i for all flows i in this direction) / run_wall_time.
-# This is equivalent to total-bytes-divided-by-wall-time (since
-# mbps*duration = bytes*8/1e6) and correctly captures BOTH concurrent
-# flows (--host-flows>1, where multiple iperf invocations in the same
-# direction sum because their bytes accumulate during the same wall
-# window) AND idle gaps in the run. With --host-flows=1 and back-to-
-# back tests it collapses to the per-flow mean. We also track every
-# attempt (including rows with no measured throughput, i.e. failed
-# iperf invocations) so blank cells can be annotated -- "-(5)" means
-# 5 tries, all failed.
+# Cell value semantics: each row's own rate, iperf2's mbps over that
+# test's own duration (nothing is divided by the run's wall time). Rows
+# of a cell whose test windows overlap are added (--host-flows > 1: flows
+# that ran at once); groups that ran at different times are averaged
+# (rolling's repeated probes); see the aggregation note below. We also
+# track every attempt (including rows with no measured throughput, i.e.
+# failed iperf invocations) so blank cells can be annotated -- "-(5)"
+# means 5 tries, all failed.
 # ---- cell aggregation ------------------------------------------------
 # Rows for one cell are either CONCURRENT (parallel / sequential modes
 # fire every flow of a round at once, so their rates genuinely add) or
@@ -4320,9 +4317,9 @@ with open(out_txt, "w") as f:
     f.write(f"Mode:     {meta_mode}    Duration: {meta_duration}s    "
             f"Port: {meta_port}    Parallel: {meta_parallel}    Hosts: {meta_n_hosts}\n")
     f.write(f"Rows = source (sender), Columns = target (receiver)\n")
-    f.write(f"Each cell = total bytes (source -> target) * 8 / run wall-time = "
-            f"time-averaged\n  directional throughput. Accounts for "
-            f"concurrent flows summing in the same direction.\n")
+    f.write(f"Each cell = each test's rate in Mb/s as iperf2 reported it (over the "
+            f"test's own\n  duration). Tests on the same path that overlapped in "
+            f"time are added;\n  tests at different times are averaged.\n")
     f.write(f"Diagonal '-' = no self-test;  'n/t' = not tested (no row in the CSV);  "
             f"'-(N)' = N attempts, none successful\n\n")
 
@@ -4402,11 +4399,13 @@ with open(out_txt, "w") as f:
             iface, ip = bindings_per_src[src]
             f.write(f"  {src.ljust(host_w)} iface={iface or '?'} ip={ip or '?'}\n")
 
-    # If any cell aggregated more than one sample (rolling mode), summarize.
+    # If any cell has more than one row (--host-flows, rolling), count
+    # them; how they were combined (added or averaged) is the header's rule.
     counts = [c for d in samples_per.values() for c in d.values()]
     if counts and max(counts) > 1:
         f.write(f"\nSamples per cell: min={min(counts)} max={max(counts)} "
-                f"mean={sum(counts)/len(counts):.1f} (cells reflect mean of N samples)\n")
+                f"mean={sum(counts)/len(counts):.1f} (rows with a number behind each "
+                f"cell, combined as the header says)\n")
 
 print(f"Wrote {out_txt}")
 PYEOF

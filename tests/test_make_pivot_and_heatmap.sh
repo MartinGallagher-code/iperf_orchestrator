@@ -206,6 +206,30 @@ EOF
         || { echo "staggered test_start should average to 40592.00"; return 1; }
 }
 
+test_make_pivot_header_states_the_rule_it_applies() {
+    # IO-050: two flows of a -> b that ran at once (same test_start, as
+    # --host-flows 2 writes them) are added in the cell. The header says
+    # so, not "bytes / run wall-time", and the samples line does not
+    # claim the rows were averaged.
+    mkdir -p "$RESULTS_BASE/$IPERF_RUN_ID"
+    cat > "$RESULTS_BASE/$IPERF_RUN_ID/iperf_results.csv" <<EOF
+timestamp,source,target,status,protocol,duration_s,mbps,pair_a,pair_b,filename,error,test_start
+,a,b,OK,TCP,10,1850.25,a,b,r1,,1000
+,a,b,OK,TCP,10,1850.25,a,b,r2,,1000
+,b,a,OK,TCP,10,1800.00,b,a,r3,,1000
+EOF
+    run_orch make-pivot >/dev/null 2>&1
+    local pivot="$RESULTS_BASE/$IPERF_RUN_ID/iperf_pivot.txt"
+    grep -q "3700.50" "$pivot" || { echo "expected the sum 3700.50"; cat "$pivot" >&2; return 1; }
+    local header; header=$(sed -n '1,/^$/p' "$pivot")
+    assert_not_contains "$header" "run wall-time" "the header describes a rule make-pivot does not apply" || return 1
+    assert_contains "$header" "overlapped in time are added" || return 1
+    assert_contains "$header" "at different times are averaged" || return 1
+    local last; last=$(tail -n1 "$pivot")
+    assert_contains "$last" "Samples per cell: min=1 max=2" || return 1
+    assert_not_contains "$last" "mean of N samples" "two flows at once were added, not averaged" || return 1
+}
+
 test_make_pivot_parallel_header_comes_from_csv_not_env() {
     # The "Parallel: N" line in the pivot header must reflect what
     # actually ran (recorded in iperf_results.csv parallel_streams),
@@ -429,6 +453,7 @@ run_test test_make_pivot_sums_concurrent_flows
 run_test test_make_pivot_averages_sequential_flows
 run_test test_make_pivot_never_sums_untimed_rows
 run_test test_make_pivot_uses_test_start_for_overlap
+run_test test_make_pivot_header_states_the_rule_it_applies
 run_test test_make_pivot_parallel_header_comes_from_csv_not_env
 run_test test_make_pivot_duration_and_port_come_from_csv_not_env
 run_test test_make_pivot_shows_gbs_alongside_mbps
