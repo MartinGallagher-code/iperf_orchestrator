@@ -2500,6 +2500,11 @@ if [ \${#run_targets[@]} -gt 0 ]; then
                     fi
                     [ -z "\$err_tail" ] && err_tail="exit_status=\$rc"
                     echo "# exit_status: \$rc" >> "\$out"
+                    # Say so in the test log too: parse-csv puts it in the
+                    # row's error column (IO-065).
+                    if [ "\$rc" -eq 124 ] && [ -n "\$TIMEOUT_CMD" ]; then
+                        echo "# killed by test timeout after \${TEST_TIMEOUT}s" >> "\$out"
+                    fi
                     # Surface failure into the per-host SSH log (which is
                     # collected back as run_<host>.log) so the operator
                     # sees the inciting command without having to grep
@@ -2903,8 +2908,17 @@ _run_rolling() {
                     rc=\$?
                     if [ \"\$rc\" -ne 0 ] || grep -qE 'connect failed|Connection refused|Connection timed out|bind failed|No route to host|read failed|write failed' \"\$outfile\"; then
                         err_tail=\$(grep -E 'connect failed|Connection (refused|timed out)|bind failed|No route to host|read failed|write failed' \"\$outfile\" | head -n1)
+                        # coreutils timeout exits 124 when it had to kill the
+                        # client: say so here and in the test log, as the run
+                        # scripts do (IO-065).
+                        if [ -z \"\$err_tail\" ] && [ \"\$rc\" -eq 124 ] && [ -n \"\$TIMEOUT_CMD\" ]; then
+                            err_tail=\"killed by test timeout after ${test_timeout}s\"
+                        fi
                         [ -z \"\$err_tail\" ] && err_tail=\"exit_status=\$rc\"
                         echo \"# exit_status: \$rc\" >> \"\$outfile\"
+                        if [ \"\$rc\" -eq 124 ] && [ -n \"\$TIMEOUT_CMD\" ]; then
+                            echo \"# killed by test timeout after ${test_timeout}s\" >> \"\$outfile\"
+                        fi
                         echo \"[FAIL] $q_src -> \$target [\$conn_ip] seq=\$seq: \$err_tail\" >&2
                         echo \"       cmd: \$cmd\" >&2
                     fi
@@ -3239,6 +3253,7 @@ for path in sorted(glob.glob(os.path.join(results_dir, "iperf_test_*.log"))):
     lines = raw.splitlines()
     header = {}
     csv_lines = []
+    killed, exit_status, cap = "", "", ""
     for line in lines:
         if line.startswith("#"):
             header.update(parse_header(line))
@@ -3249,6 +3264,16 @@ for path in sorted(glob.glob(os.path.join(results_dir, "iperf_test_*.log"))):
             words = line.split()
             if words[:2] == ["#", "cmd:"] and "-b" in words[:-1]:
                 header.setdefault("bandwidth", words[words.index("-b") + 1])
+            # A test the per-test cap killed (IO-065): the run script says
+            # "# killed by test timeout after Ns"; 2.13.2 and earlier wrote
+            # only "# exit_status: 124" under "# cmd: timeout Ns iperf ...".
+            note = line.lstrip("#").strip()
+            if note.startswith("killed by test timeout"):
+                killed = note[:200]
+            elif note.startswith("exit_status:"):
+                exit_status = note[len("exit_status:"):].strip()
+            elif note.startswith("cmd: timeout "):
+                cap = (note.split() + ["", "", ""])[2]
             continue
         if not line.strip():
             continue
@@ -3299,18 +3324,22 @@ for path in sorted(glob.glob(os.path.join(results_dir, "iperf_test_*.log"))):
             err_text = line.strip()[:200]
             break
 
+    if not killed and exit_status == "124" and cap:
+        killed = "killed by test timeout after " + cap
+
     summaries = find_summary_rows(csv_lines, duration)
     if not summaries:
         # The header still says what the test was asked to do and when it
-        # started, so a failure can be placed in time (IO-049).
+        # started, so a failure can be placed in time (IO-049). A test the
+        # cap killed says so first: that is why it has no summary.
         rows.append(make_blank_row(pair_a, pair_b, pair_a, pair_b, base,
                                    "NO_SUMMARY",
-                                   err_text or "No full-duration summary line found",
+                                   killed or err_text or "No full-duration summary line found",
                                    header))
         if full_duplex:
             rows.append(make_blank_row(pair_a, pair_b, pair_b, pair_a, base,
                                        "NO_SUMMARY",
-                                       err_text or "No full-duration summary line found",
+                                       killed or err_text or "No full-duration summary line found",
                                        header))
         continue
 

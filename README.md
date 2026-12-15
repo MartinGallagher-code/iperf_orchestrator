@@ -461,8 +461,14 @@ Every iperf client is additionally wrapped in a hard per-test time limit
 the send window, but a client that cannot connect or wedges on a dead peer
 would otherwise stall the whole round. The default cap is `--duration` + 30
 seconds; `--test-timeout SECONDS` overrides it, and `--test-timeout 0`
-disables the cap. A test killed by the cap is reported as a `FAIL` with
-`killed by test timeout` in its log.
+disables the cap. A test killed by the cap has `# killed by test timeout
+after Ns` in its own test log, in every mode, and its row in
+`iperf_results.csv` is a `NO_SUMMARY` with `killed by test timeout after Ns`
+in the `error` column (and so in the overlays' `err=`). The sender's `[FAIL]`
+line in `logs/run_<host>.log` (`logs/rolling_<host>.log` in `rolling`) says
+the same. 2.13.2 and earlier said it only in the run scripts' `[FAIL]` line
+(`rolling`'s said `exit_status=124`), and the test log had just
+`# exit_status: 124`, which `parse-csv` now reads the same way.
 
 <!-- docs:end -->
 ---

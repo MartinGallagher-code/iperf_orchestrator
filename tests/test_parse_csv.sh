@@ -177,6 +177,31 @@ EOF
     assert_eq "1700000000" "$(csv_cell "$csv" x y test_start)" "test_start from the header" || return 1
 }
 
+# IO-065: a test the per-test cap killed has no summary because it was
+# killed, and the error column says so. This log is as 2.13.2 wrote it:
+# only "# exit_status: 124" under a "# cmd: timeout Ns ..." line.
+test_parse_csv_says_a_test_was_killed_by_the_test_timeout() {
+    local rd; rd=$(prep_results_dir)
+    cat > "$rd/iperf_test_x_to_y_${IPERF_RUN_ID}.log" <<'EOF'
+# pair_a=x pair_b=y conn_ip=y duration=2 port=5001 parallel=1 full_duplex=0 bind_iface= bind_ip= test_start=1700000000
+# cmd: timeout 4s iperf -c y -p 5001 -t 2 -P 1   -e -y C
+# exit_status: 124
+EOF
+    # And as the run scripts write it now, with the reason on a line of its own.
+    cat > "$rd/iperf_test_y_to_x_${IPERF_RUN_ID}.log" <<'EOF'
+# pair_a=y pair_b=x conn_ip=x duration=2 port=5001 parallel=1 full_duplex=0 bind_iface= bind_ip= test_start=1700000000
+# cmd: timeout 4s iperf -c x -p 5001 -t 2 -P 1   -e -y C
+# exit_status: 124
+# killed by test timeout after 4s
+EOF
+    run_orch parse-csv
+    assert_status 0 "$RUN_RC" "parse-csv: $RUN_OUT" || return 1
+    local csv="$rd/iperf_results.csv"
+    assert_eq "NO_SUMMARY" "$(csv_cell "$csv" x y status)" "the status is unchanged" || return 1
+    assert_eq "killed by test timeout after 4s" "$(csv_cell "$csv" x y error)" "a 2.13.2 log" || return 1
+    assert_eq "killed by test timeout after 4s" "$(csv_cell "$csv" y x error)" "a log written now" || return 1
+}
+
 # IO-049: a DIRECTION_MISSING row carries test_start too.
 test_parse_csv_direction_missing_row_keeps_test_start() {
     local rd; rd=$(prep_results_dir)
@@ -254,6 +279,7 @@ run_test test_parse_csv_missing_summary_marks_no_summary
 run_test test_parse_csv_propagates_iperf_error_text
 run_test test_parse_csv_no_summary_row_keeps_the_header_fields
 run_test test_parse_csv_direction_missing_row_keeps_test_start
+run_test test_parse_csv_says_a_test_was_killed_by_the_test_timeout
 run_test test_parse_csv_non_default_port_still_detects_directions
 run_test test_parse_csv_skips_per_stream_lines_with_parallel_streams
 test_parse_csv_filters_by_active_server_list() {
