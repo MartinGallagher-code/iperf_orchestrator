@@ -2044,7 +2044,9 @@ EXECUTION:
     distribute-scripts     Copy each host's run script to that host (called by run-tests)
     run-tests [MODE] [--keep-going]
                            Run the tests. Auto-runs create-scripts and
-                           distribute-scripts for parallel/sequential modes. MODE:
+                           distribute-scripts for parallel/sequential modes.
+                           Without --run-id, runs the run create-scripts staged
+                           if its round has not begun; else starts a new run. MODE:
                              parallel         all hosts run simultaneously after a
                                               synchronized start (default)
                              sequential-host  hosts run one at a time. With
@@ -3265,6 +3267,26 @@ cmd_run_tests() {
     _check_mode run-tests "$mode"
     if [ -n "$IPERF_SINGLE_SERVER" ] && [ "$mode" != "sequential-host" ]; then
         die "--single-server only applies to sequential-host mode (got $mode)"
+    fi
+    # Without --run-id, run the run that create-scripts (and
+    # distribute-scripts) staged, if 'latest' names one whose round has
+    # not begun, rather than start a second run beside it (IO-046). Its
+    # scripts are still written and copied again below, with this
+    # command's settings.
+    if [ "${_RUN_ID_EXPLICIT:-0}" = 0 ] && [ -z "$RUN_ID" ] && [ -L "$RESULTS_BASE/latest" ]; then
+        local staged f
+        staged=$(readlink "$RESULTS_BASE/latest" 2>/dev/null)
+        case "$staged" in ""|.|..|*/*) staged="" ;; esac
+        if [ -n "$staged" ] && [ ! -e "$RESULTS_BASE/$staged/.run_mode" ] \
+           && ! grep -q '\] Mode: ' "$RESULTS_BASE/$staged/logs/orchestrator.log" 2>/dev/null; then
+            for f in "$RESULTS_BASE/$staged/scripts/"run_*.sh; do
+                [ -f "$f" ] || continue
+                RUN_ID="$staged"
+                _ensure_run_id
+                log "Run ID: $RUN_ID (staged by create-scripts)"
+                break
+            done
+        fi
     fi
     # rolling is self-starting (doesn't use per-host run scripts).
     # Other modes generate + distribute the per-host scripts as part

@@ -339,6 +339,65 @@ test_single_server_rejects_other_modes() {
     assert_ne 0 "$RUN_RC" "--single-server outside sequential-host should die" || return 1
     assert_contains "$RUN_OUT" "only applies to sequential-host" || return 1
 }
+# The run directories under RESULTS_BASE, one per line ('latest' aside).
+run_dirs() {
+    (cd "$RESULTS_BASE" && for d in *; do
+        [ "$d" = latest ] || [ ! -d "$d" ] || printf '%s\n' "$d"
+    done)
+}
+
+# create-scripts, distribute-scripts, then run-tests without --run-id
+# make one run: run-tests runs the run the first two staged (IO-046).
+test_run_tests_runs_the_run_create_scripts_staged() {
+    install_sandbox_ssh
+    write_server_list h1 h2 >/dev/null
+    unset IPERF_RUN_ID
+    run_with_fake_path create-scripts
+    assert_status 0 "$RUN_RC" "create-scripts: $RUN_OUT" || return 1
+    sleep 1
+    run_with_fake_path distribute-scripts
+    assert_status 0 "$RUN_RC" "distribute-scripts: $RUN_OUT" || return 1
+    sleep 1
+    run_with_fake_path --start-delay 0 run-tests
+    assert_status 0 "$RUN_RC" "run-tests: $RUN_OUT" || return 1
+    local runs; runs=$(run_dirs)
+    assert_eq 1 "$(printf '%s\n' "$runs" | grep -c .)" "run directories: $runs" || return 1
+    assert_contains "$RUN_OUT" "Run ID: $runs (staged by create-scripts)" || return 1
+    [ -f "$RESULTS_BASE/$runs/.run_mode" ] || {
+        echo "the staged run did not have its round" >&2; return 1
+    }
+    local mine others
+    mine=$(cd "$REMOTE_DIR" && ls | grep -c "^run_iperf_.*_$runs\.sh\$")
+    others=$(cd "$REMOTE_DIR" && ls | grep '^run_iperf_' | grep -v "_$runs\.sh\$")
+    assert_eq 2 "$mine" "this run's scripts in REMOTE_DIR" || return 1
+    assert_eq "" "$others" "scripts of another run in REMOTE_DIR" || return 1
+}
+
+# A run that has had its round is not run again: two run-tests in a row
+# make two runs, and --run-id still chooses the run.
+test_run_tests_after_a_round_or_with_run_id_starts_a_new_run() {
+    install_sandbox_ssh
+    write_server_list h1 h2 >/dev/null
+    unset IPERF_RUN_ID
+    run_with_fake_path --start-delay 0 run-tests
+    assert_status 0 "$RUN_RC" "first run-tests: $RUN_OUT" || return 1
+    sleep 1
+    run_with_fake_path --start-delay 0 run-tests
+    assert_status 0 "$RUN_RC" "second run-tests: $RUN_OUT" || return 1
+    assert_not_contains "$RUN_OUT" "staged by create-scripts" || return 1
+    assert_eq 2 "$(run_dirs | grep -c .)" "run directories: $(run_dirs)" || return 1
+    sleep 1
+    run_with_fake_path create-scripts
+    assert_status 0 "$RUN_RC" "create-scripts: $RUN_OUT" || return 1
+    run_with_fake_path --start-delay 0 --run-id mine run-tests
+    assert_status 0 "$RUN_RC" "run-tests --run-id: $RUN_OUT" || return 1
+    assert_not_contains "$RUN_OUT" "staged by create-scripts" || return 1
+    [ -f "$RESULTS_BASE/mine/.run_mode" ] || {
+        echo "--run-id mine did not have the round" >&2; return 1
+    }
+    assert_eq 4 "$(run_dirs | grep -c .)" "run directories: $(run_dirs)" || return 1
+}
+
 run_test test_single_server_runs_every_other_host_against_one_target
 run_test test_single_server_uses_a_synchronized_start
 run_test test_single_server_rejects_a_host_not_in_the_list
@@ -477,5 +536,7 @@ run_test test_run_tests_sequential_pair_mode
 run_test test_run_tests_dies_with_no_server_list
 run_test test_run_tests_writes_per_host_logs
 run_test test_run_tests_sequential_host_runs_in_order
+run_test test_run_tests_runs_the_run_create_scripts_staged
+run_test test_run_tests_after_a_round_or_with_run_id_starts_a_new_run
 
 report_tests

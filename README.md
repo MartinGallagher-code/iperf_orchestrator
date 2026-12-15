@@ -110,7 +110,7 @@ Not sure what to ask for? `./iperf-orchestrator.sh hints` turns a goal into
 the command that gets you there. The classic one-liner still works too:
 `./iperf-orchestrator.sh --servers servers.txt all`.
 
-Each invocation that produces results creates a fresh timestamped run directory under `./results/<run-id>/`, and a `./results/latest` symlink is updated to point at it. Analysis subcommands default to following `latest`; pass `--run-id <id>` to address an older run.
+Each invocation that produces results creates a fresh timestamped run directory under `./results/<run-id>/`, and a `./results/latest` symlink is updated to point at it. Analysis subcommands default to following `latest`; pass `--run-id <id>` to address an older run. One exception: `run-tests` without `--run-id`, when `latest` names a run that `create-scripts` staged and whose round has not begun, runs that run (it logs `Run ID: <id> (staged by create-scripts)`) and writes and copies its scripts again with its own settings, so `create-scripts`, `distribute-scripts`, `run-tests` make one run. A run staged and never run is picked up by the next `run-tests`, under its old timestamp.
 
 Results in `./results/<run-id>/`:
 - `iperf_results.csv` — every test, both directions, fully parsed
@@ -181,6 +181,8 @@ EXECUTION:
                          distribute-scripts for non-rolling modes, and stops if
                          distribution failed on a host unless --keep-going. MODE is
                          parallel | sequential-host | sequential-pair | rolling.
+                         Without --run-id, runs the run create-scripts staged
+                         if its round has not begun; else starts a new run.
   collect-results        Pull logs back as a tar archive per host
   stop-servers           Stop the iperf daemons start-servers started, no others
   cleanup --yes          Remove $REMOTE_DIR on every host (its own files only)
