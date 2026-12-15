@@ -41,6 +41,9 @@ MUTATIONS=$(cat <<'TABLE'
 ### test_empty_variables_leave_the_plan_named
 ---         *)  set="${!var:-}" ;;
 +++         *)  set="${!var+x}" ;;
+### test_allow_shared_remote_dir_from_the_plan_is_named
+---     _plan_gave IPERF_ALLOW_SHARED_REMOTE_DIR && parts+=("allow_shared_remote_dir=")
++++     :
 TABLE
 )
 export MUTATIONS

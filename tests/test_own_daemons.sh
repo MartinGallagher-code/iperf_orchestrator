@@ -248,6 +248,26 @@ test_listening_is_checked_through_proc_without_ss() {
     real_socket_checks
 }
 
+# A plan made with --allow-shared-remote-dir carries the permission as
+# allow_shared_remote_dir=1 (shared_tools IO-029), so start-servers and
+# stop-servers need no flag on a group-writable REMOTE_DIR. On 2.13.2 gen
+# wrote no key, every later command refused the directory, and a
+# stop-servers without the flag left the daemon running.
+test_a_plan_carries_allow_shared_remote_dir() {
+    sandbox_two_hosts
+    mkdir -p "$REMOTE_DIR" && chmod 0775 "$REMOTE_DIR"
+    local plan="$TEST_TMPDIR/shared.conf"
+    orch --plan "$plan" --allow-shared-remote-dir gen
+    assert_status 0 "$RUN_RC" "gen: $RUN_OUT" || return 1
+    assert_contains "$(cat "$plan")" "allow_shared_remote_dir=1" || return 1
+    orch --plan "$plan" start-servers
+    assert_status 0 "$RUN_RC" "start-servers with no flag: $RUN_OUT" || return 1
+    [ -n "$(registry h1)" ] && [ -n "$(registry h2)" ] || { echo "the daemons did not start: $RUN_OUT" >&2; return 1; }
+    orch --plan "$plan" stop-servers
+    assert_status 0 "$RUN_RC" "stop-servers with no flag: $RUN_OUT" || return 1
+    assert_eq "" "$(registry h1)$(registry h2)" "the daemons are stopped" || return 1
+}
+
 OWN_TESTS=(
     test_stop_leaves_an_operators_daemon_on_the_same_port
     test_start_servers_fails_when_the_port_is_taken
@@ -260,6 +280,7 @@ OWN_TESTS=(
     test_cleanup_keeps_a_running_daemons_pid_file
     test_listening_is_checked_with_ss_on_real_sockets
     test_listening_is_checked_through_proc_without_ss
+    test_a_plan_carries_allow_shared_remote_dir
 )
 for t in "${OWN_TESTS[@]}"; do
     [ -n "${OWN_ONLY:-}" ] && [ "$t" != "$OWN_ONLY" ] && continue

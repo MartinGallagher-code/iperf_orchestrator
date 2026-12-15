@@ -122,6 +122,16 @@ test_empty_variables_leave_the_plan_named() {
     assert_contains "$RUN_STDERR" "(remote_dir=, ssh_user= and the host list from the plan ./iperf_plan.conf)" || return 1
 }
 
+# The permission for a group-writable REMOTE_DIR, from the plan, is named
+# with the other settings that came from it (IO-029).
+test_allow_shared_remote_dir_from_the_plan_is_named() {
+    hostile_plan_dir
+    install_fake_ssh
+    sed -i '1a # allow_shared_remote_dir=1' "$PLAN_DIR/iperf_plan.conf"
+    run_in "$PLAN_DIR" cleanup
+    assert_contains "$RUN_STDERR" "(remote_dir=, ssh_user=, allow_shared_remote_dir= and the host list from the plan ./iperf_plan.conf). Pass --yes" || return 1
+}
+
 PLAN_TESTS=(
     test_plan_from_the_current_directory_is_announced_on_stderr
     test_a_named_plan_is_not_announced
@@ -131,6 +141,7 @@ PLAN_TESTS=(
     test_all_names_the_plan_it_will_delete_from
     test_a_flag_is_not_attributed_to_the_plan
     test_empty_variables_leave_the_plan_named
+    test_allow_shared_remote_dir_from_the_plan_is_named
 )
 for t in "${PLAN_TESTS[@]}"; do
     [ -n "${PLAN_ONLY:-}" ] && [ "$t" != "$PLAN_ONLY" ] && continue

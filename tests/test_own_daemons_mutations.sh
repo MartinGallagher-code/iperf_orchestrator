@@ -58,6 +58,9 @@ MUTATIONS=$(cat <<'TABLE'
 ### test_listening_is_checked_through_proc_without_ss
 ---         _iohp=$(printf ':%04X' "$_ioport")
 +++         _iohp=$(printf ':%04x' "$_ioport")
+### test_a_plan_carries_allow_shared_remote_dir
+---         allow_shared_remote_dir) _PKV=IPERF_ALLOW_SHARED_REMOTE_DIR ;;
++++         allow_shared_remote_dir_off) _PKV=IPERF_ALLOW_SHARED_REMOTE_DIR ;;
 TABLE
 )
 export MUTATIONS

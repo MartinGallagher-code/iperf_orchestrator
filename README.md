@@ -262,9 +262,11 @@ the new list replaced). Either way a key `gen` does not know is not carried
 over, and it says so. Up to 2.13.2 `gen` wrote every plan afresh and dropped
 all of these without a word.
 
-Three more keys are read if you add them by hand: `ssh_jobs=`, `start_delay=`
-and `output=` (the results directory; it beats the installed command's
-`./results` default too). `gen` writes them, on a line of their own, when the
+Four more keys are read if you add them by hand: `ssh_jobs=`, `start_delay=`,
+`output=` (the results directory; it beats the installed command's
+`./results` default too) and `allow_shared_remote_dir=` (`1` is
+`--allow-shared-remote-dir`, see **Shared-FS safety**; up to 2.13.2 it had no
+plan key). `gen` writes them, on a line of their own, when the
 plan it read, a flag or a variable set them, so re-running it keeps them; it
 leaves them out when they are only the built-in defaults (up to 2.13.2 it
 never wrote them, so re-running it lost them). Values cannot contain
@@ -282,7 +284,8 @@ not announced. Still, run commands in a directory whose plan you know:
 plan's `remote_dir=`, on that plan's hosts, as that plan's user (only if it
 holds nothing but this tool's files: see **Shared-FS safety**). So `clean`,
 `cleanup`, `all` and `run` say, before deleting, which of `remote_dir=`,
-`ssh_user=` and the host list came from the plan, and which plan:
+`ssh_user=`, `allow_shared_remote_dir=` and the host list came from the plan,
+and which plan:
 `... (remote_dir=, ssh_user= and the host list from the plan
 ./iperf_plan.conf)`. A setting you gave as a flag is not attributed to the
 plan. `status` prints the plan it loaded. `--test-timeout`, `--single-server`, `--python`,
@@ -345,7 +348,7 @@ IPERF_DURATION=60 ./iperf-orchestrator.sh all          # env var still works
 | `SSH_USER` | `--ssh-user`, `-u` | `$USER` | SSH login user: letters, digits, `.`, `_`, `@` and `-` (see **Values that are refused**) |
 | `START_DELAY` | `--start-delay` | `30` | seconds in the future to schedule the synchronized start |
 | `REMOTE_DIR` | `--remote-dir` | `/tmp/iperf_orchestrator` | remote working dir; every remote-side file embeds `<host>_<run-id>`, and `cleanup`, `clean`, `all` and `run` delete only those files and then the directory: they refuse an empty value, `/`, a top-level directory, a value starting with `~`, one with a `..` component, the login directory, a home directory, and a directory holding anything the tool did not write (see **Shared-FS safety**); a relative path is relative to the SSH user's login directory. Before writing to it or running a script from it, each host checks that it is a real directory (not a symlink), owned by the SSH user and not writable by group or others, and fails if not; a new one is created mode `700` |
-| `IPERF_ALLOW_SHARED_REMOTE_DIR` | `--allow-shared-remote-dir` | `0` | `1` lets `REMOTE_DIR` be group-writable, for a directory a group shares on NFS; the symlink, owner and other-write checks still apply |
+| `IPERF_ALLOW_SHARED_REMOTE_DIR` | `--allow-shared-remote-dir` | plan `allow_shared_remote_dir=`, else `0` | `1` lets `REMOTE_DIR` be group-writable, for a directory a group shares on NFS; the symlink, owner and other-write checks still apply |
 | `PYTHON_BIN` | `--python` | `python3` | Python interpreter for analysis steps |
 | `SSH_OPTS` | *(env only)* | `-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o ServerAliveInterval=30` | options passed to every `ssh`/`scp` (`BatchMode=yes` is always added) |
 
@@ -965,7 +968,7 @@ Before 2.6.4 a quote in the value could also break out of it on the host; now it
 - A `REMOTE_DIR` that does not exist yet is created with `mkdir -m 700`, so only the SSH user can use it. Its parent directories, if any are missing, get the login shell's umask, as before.
 - A run script is copied to a temporary name in `REMOTE_DIR` and then renamed over its real name, after anything already standing at that name is removed, so a symlink planted there is replaced, never followed.
 
-If another user already holds `/tmp/iperf_orchestrator` on a host, that host now fails instead of being used: pick a `--remote-dir` of your own (one in the SSH user's home is safest), or remove the directory. A directory that was made group- or world-writable by hand needs `chmod go-w`. **On a shared filesystem** where `REMOTE_DIR` is deliberately group-writable (an NFS directory a team shares), pass `--allow-shared-remote-dir` (or set `IPERF_ALLOW_SHARED_REMOTE_DIR=1`): it lifts the group-write check only. The directory must still be the SSH user's own, not a symlink, and not writable by others, and anyone in the group can still swap a script, so use it only with a group you trust.
+If another user already holds `/tmp/iperf_orchestrator` on a host, that host now fails instead of being used: pick a `--remote-dir` of your own (one in the SSH user's home is safest), or remove the directory. A directory that was made group- or world-writable by hand needs `chmod go-w`. **On a shared filesystem** where `REMOTE_DIR` is deliberately group-writable (an NFS directory a team shares), pass `--allow-shared-remote-dir` (or set `IPERF_ALLOW_SHARED_REMOTE_DIR=1`, or put `allow_shared_remote_dir=1` in the plan): it lifts the group-write check only. `gen --allow-shared-remote-dir` writes the key, so the later commands need no flag, `stop-servers` and `stop` included; up to 2.13.2 the flag had to be given again to every command, and a `stop-servers` without it refused that host's directory and left its daemon running. `clean`, `cleanup`, `all` and `run` name `allow_shared_remote_dir=` when it came from the plan. The directory must still be the SSH user's own, not a symlink, and not writable by others, and anyone in the group can still swap a script, so use it only with a group you trust.
 
 ### The iperf daemons
 

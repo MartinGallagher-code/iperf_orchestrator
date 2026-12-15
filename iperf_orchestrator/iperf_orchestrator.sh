@@ -147,6 +147,7 @@ _plan_key_var() {
         ssh_jobs)    _PKV=IPERF_SSH_JOBS ;;
         start_delay) _PKV=START_DELAY ;;
         output)      _PKV=RESULTS_BASE ;;
+        allow_shared_remote_dir) _PKV=IPERF_ALLOW_SHARED_REMOTE_DIR ;;
         *)           _PKV=""; return 1 ;;
     esac
 }
@@ -257,21 +258,24 @@ _plan_src() {
 }
 
 # _plan_origin: for a destructive command's message, which of REMOTE_DIR,
-# the SSH user and the host list came from the plan, and which plan:
+# the SSH user, the permission for a group-writable REMOTE_DIR (IO-029) and
+# the host list came from the plan, and which plan:
 # " (remote_dir=, ssh_user= and the host list from the plan ./iperf_plan.conf)".
 # Nothing when none did (shared_tools IO-005).
 _plan_origin() {
-    local parts=() what
+    local parts=() what i
     _plan_gave REMOTE_DIR && parts+=("remote_dir=")
     _plan_gave SSH_USER && parts+=("ssh_user=")
+    _plan_gave IPERF_ALLOW_SHARED_REMOTE_DIR && parts+=("allow_shared_remote_dir=")
     if [ -n "${_PLAN_GAVE_IPERF_SERVERS+x}" ] && [ "$SERVER_LIST_FILE" = "$_PLAN_GAVE_IPERF_SERVERS" ]; then
         parts+=("the host list")
     fi
     case ${#parts[@]} in
         0) return 0 ;;
         1) what="${parts[0]}" ;;
-        2) what="${parts[0]} and ${parts[1]}" ;;
-        *) what="${parts[0]}, ${parts[1]} and ${parts[2]}" ;;
+        *) what="${parts[0]}"
+           for ((i = 1; i < ${#parts[@]} - 1; i++)); do what+=", ${parts[$i]}"; done
+           what+=" and ${parts[${#parts[@]} - 1]}" ;;
     esac
     printf ' (%s from the plan %s)' "$what" "$(_plan_name)"
 }
@@ -295,7 +299,7 @@ fi
 # the environment or the plan set, before the defaults below fill in the
 # rest, and a flag adds its own with _flag_set.
 _GIVEN=" "
-for _v in IPERF_SSH_JOBS START_DELAY RESULTS_BASE; do
+for _v in IPERF_SSH_JOBS START_DELAY RESULTS_BASE IPERF_ALLOW_SHARED_REMOTE_DIR; do
     [ -n "${!_v:-}" ] && _GIVEN+="$_v "
 done
 unset _v
@@ -494,7 +498,7 @@ while [ $# -gt 0 ]; do
         -s=*)            SERVER_LIST_FILE="${1#*=}"; shift ;;
         --remote-dir)    _flag_need "$1" "${2:-}"; REMOTE_DIR="$2"; shift 2 ;;
         --remote-dir=*)  REMOTE_DIR="${1#*=}"; shift ;;
-        --allow-shared-remote-dir) IPERF_ALLOW_SHARED_REMOTE_DIR=1; shift ;;
+        --allow-shared-remote-dir) IPERF_ALLOW_SHARED_REMOTE_DIR=1; _flag_set IPERF_ALLOW_SHARED_REMOTE_DIR; shift ;;
         --python)        _flag_need "$1" "${2:-}"; PYTHON_BIN="$2"; shift 2 ;;
         --python=*)      PYTHON_BIN="${1#*=}"; shift ;;
         --overlay)         IPERF_OVERLAY=1; shift ;;
@@ -679,7 +683,7 @@ _validate_values() {
     fi
     _check_switch "--no-nagle / IPERF_NO_NAGLE / no_nagle= in the plan" "$IPERF_NO_NAGLE"
     _check_switch "--dry-run / IPERF_DRY_RUN" "$IPERF_DRY_RUN"
-    _check_switch "--allow-shared-remote-dir / IPERF_ALLOW_SHARED_REMOTE_DIR" "$IPERF_ALLOW_SHARED_REMOTE_DIR"
+    _check_switch "--allow-shared-remote-dir / IPERF_ALLOW_SHARED_REMOTE_DIR / allow_shared_remote_dir= in the plan" "$IPERF_ALLOW_SHARED_REMOTE_DIR"
     _check_switch "--overlay / IPERF_OVERLAY" "$IPERF_OVERLAY"
     _check_switch "--overlay-append / IPERF_OVERLAY_APPEND" "$IPERF_OVERLAY_APPEND"
     _check_switch "--overlay-reduce / IPERF_OVERLAY_REDUCE" "$IPERF_OVERLAY_REDUCE"
@@ -1706,7 +1710,9 @@ GLOBAL FLAGS (override env vars; both --flag value and --flag=value work):
                                and fails if not; a new one is made mode 700.
     --allow-shared-remote-dir  let REMOTE_DIR be group-writable (a group-shared
                                NFS dir); the symlink, owner and other-write
-                               checks still apply
+                               checks still apply. The plan key is
+                               allow_shared_remote_dir=1, which gen writes
+                               when this flag or the variable is given
     --python PATH              Python interpreter (default $PYTHON_BIN)
     --overlay                  Also write the datacenter-layout overlay during
                                'process' (so 'summarize', 'run' and 'all' too).
@@ -6092,10 +6098,11 @@ cmd_gen() {
     case "$SSH_USER$REMOTE_DIR$IPERF_BANDWIDTH$IPERF_LENGTH$IPERF_WINDOW$IPERF_MSS$IPERF_BIND$IPERF_SERVER_BIND" in
         *[[:space:]]*) die "gen: plan values cannot contain whitespace; keep using the flag/env var for that setting" ;;
     esac
-    # ssh_jobs=, start_delay= and output= are written only when the plan,
-    # a variable or a flag set them, not for their built-in defaults.
+    # ssh_jobs=, start_delay=, output= and allow_shared_remote_dir= are
+    # written only when the plan, a variable or a flag set them, not for
+    # their built-in defaults.
     local extra="" k
-    for k in ssh_jobs start_delay output; do
+    for k in ssh_jobs start_delay output allow_shared_remote_dir; do
         _plan_key_var "$k"
         _given "$_PKV" || continue
         case "${!_PKV}" in
