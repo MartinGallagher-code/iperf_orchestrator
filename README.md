@@ -465,15 +465,16 @@ Every connection uses `BatchMode=yes`, so any host still requiring a password wi
 
 #### `--keep-going` for `all`, `run`, `start` and `run-tests`
 
-`all --keep-going` continues past per-host failures (a single host failing `start-servers` no longer aborts the whole pipeline). Without it, the first step that records per-host failures aborts the pipeline. `run` passes the flag through to `all`, and `start --keep-going` runs the tests even when some hosts failed to start their daemon. `run-tests` stops when `distribute-scripts` (which it runs first) failed on any host; `run-tests --keep-going` runs the round on the hosts that got their script (since 2.9.0).
+`all --keep-going` continues past per-host failures (a single host failing `check-iperf` or `start-servers` no longer aborts the whole pipeline). Without it, the first step that records per-host failures aborts the pipeline. `run` passes the flag through to `all`, and `start --keep-going` runs the tests even when some hosts failed to start their daemon. `run-tests` stops when `distribute-scripts` (which it runs first) failed on any host; `run-tests --keep-going` runs the round on the hosts that got their script (since 2.9.0).
 
 #### Exit status
 
 Since 2.9.0 a host failure shows in the exit status, not only in a `WARN` line, so a script or CI job calling the step commands can tell success from failure:
 
 - `start-servers`, `stop-servers`, `distribute-scripts`, `collect-results` and `cleanup` exit **1** when any host failed, after doing what they could on the rest. The `WARN` line names the hosts that failed. `stop` follows `stop-servers`.
+- `check-iperf` exits **1** when any host is not `INSTALLED` (`UNREACHABLE`, `MISSING` or `WRONG_VERSION`), and `check-servers` when it could not ask a host (`UNREACHABLE`, or `UNKNOWN`: no `/proc` and no `ps` there), after printing every host; the `WARN` line names them. A missing `mpstat` is not a failure, and `RUNNING` and `STOPPED` are answers, not failures. `status` prints the same tables and still exits 0. Up to 2.13.2 both checks exited 0 whatever they found.
 - `run-tests` exits **1** without running a round when `distribute-scripts` failed on any host, unless `--keep-going`.
-- `all` and `start` stop with exit 1 at the first step with a host failure, unless `--keep-going`; `clean` exits 1 when a host still has leftovers.
+- `all` (and so `run`) and `start` stop with exit 1 at the first step with a host failure, unless `--keep-going`; for `all` that is `check-iperf` when a host is not ready, before any daemon is started (up to 2.13.2 the checks never failed, and it stopped a step later, at `start-servers`). `clean` exits 1 when a host still has leftovers.
 - `summarize` and `process` go on to analyse whatever `collect-results` brought back. A host that could not be collected from does not by itself make them fail; the `WARN` line names it, and the analysis steps fail as before when there is nothing to analyse.
 - A setting refused at startup exits **2**: a number that is not one, a value outside the characters in **Values that are refused**, an unknown flag or command. Anything else refused before a host is contacted (a missing server list, a host name that cannot be one, a `--remote-dir` the tool will not delete) exits **1**.
 

@@ -2145,12 +2145,18 @@ _worker_check_iperf() {
     fi
 
     printf "%-30s %-13s %-12s %s\n" "$host" "$iperf_status" "mpstat=$mp" "$ver"
+    # A host is ready for a test only when its iperf2 answered (IO-020); a
+    # missing mpstat alone is not a failure.
+    [ "$iperf_status" = INSTALLED ]
 }
 
+# Exits 1 when a host is not ready (IO-020), so a script can use the
+# status, and all and run stop at their check-iperf gate.
 cmd_check_iperf() {
     _validate_server_list
     log "Checking iperf2 + mpstat on every host..."
     parallel_hosts _worker_check_iperf
+    _fleet_failed "check-iperf: ${#PARALLEL_FAILED[@]} host(s) not ready"
 }
 
 #------------------------------------------------------------------------------
@@ -2168,21 +2174,25 @@ $(_daemon_vars "$host")
 $_DAEMON_FUNCS
 $_DAEMON_CHECK" 2>/dev/null); then
         printf "%-30s UNREACHABLE\n" "$host"
-        return 0
+        return 1
     fi
     result=$(printf '%s\n' "$result" | head -n1)
     result="${result% }"
     case "$result" in
         '')   printf "%-30s STOPPED\n" "$host" ;;
-        '? '*) printf "%-30s UNKNOWN    no /proc and no ps on the host to look at pid %s\n" "$host" "${result#? }" ;;
+        '? '*) printf "%-30s UNKNOWN    no /proc and no ps on the host to look at pid %s\n" "$host" "${result#? }"
+               return 1 ;;
         *)    printf "%-30s RUNNING    pid %s: %s\n" "$host" "${result%% *}" "${result#* }" ;;
     esac
 }
 
+# Exits 1 when a host could not be asked (IO-020); RUNNING and STOPPED
+# are answers, not failures.
 cmd_check_servers() {
     _validate_server_list
     log "Checking iperf2 daemon status on port $IPERF_PORT..."
     parallel_hosts _worker_check_servers
+    _fleet_failed "check-servers: ${#PARALLEL_FAILED[@]} host(s) could not be asked"
 }
 
 #------------------------------------------------------------------------------
