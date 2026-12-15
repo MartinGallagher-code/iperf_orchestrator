@@ -606,6 +606,91 @@ SHIM
     assert_eq 0 "$left" "daemons left running" || return 1
 }
 
+# hold_ssh HOST WHAT: the local ssh holds a daemon snippet for HOST (one
+# that starts ': iperf-orchestrator WHAT') and touches held_WHAT, until the
+# test touches release (then it goes on) or cancel (then it fails, like an
+# unreachable host); after 30 s it fails anyway.
+hold_ssh() {
+    mv "$FAKE_BIN/ssh" "$FAKE_BIN/ssh.held"
+    cat > "$FAKE_BIN/ssh" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+    *"@$1 : iperf-orchestrator $2"*)
+        touch "$TEST_TMPDIR/held_$2"
+        for _ in \$(seq 1 300); do
+            [ -e "$TEST_TMPDIR/release" ] && break
+            [ -e "$TEST_TMPDIR/cancel" ] && exit 255
+            sleep 0.1
+        done
+        [ -e "$TEST_TMPDIR/release" ] || exit 255 ;;
+esac
+exec "$FAKE_BIN/ssh.held" "\$@"
+EOF
+    chmod +x "$FAKE_BIN/ssh"
+}
+
+# start: a SIGTERM while it is still starting the daemons stops the ones
+# already up (IO-041). h1's daemon is up and h2's is held back; 2.13.2 had
+# no handler yet at this point, so it died there and left h1's running.
+test_sigterm_while_start_starts_the_daemons_stops_them() {
+    sandbox_two_hosts h1 h2
+    hold_ssh h2 start-server
+    PATH="$FAKE_BIN:$PATH" bash "$ORCH" --start-delay 0 --duration 1 start \
+        > "$TEST_TMPDIR/start.out" 2>&1 &
+    local pid=$! rc left
+    for _ in $(seq 1 300); do
+        [ -e "$TEST_TMPDIR/held_start-server" ] && [ -s "$SANDBOX_ROOT/daemons/h1" ] \
+            && [ -e "$REMOTE_DIR/iperf_daemon_h1_5001.pid" ] && break
+        sleep 0.1
+    done
+    if [ ! -e "$TEST_TMPDIR/held_start-server" ] || [ ! -s "$SANDBOX_ROOT/daemons/h1" ]; then
+        touch "$TEST_TMPDIR/cancel"; kill "$pid"; wait "$pid"
+        echo "start never had h1's daemon up and h2's held" >&2; cat "$TEST_TMPDIR/start.out" >&2
+        return 1
+    fi
+    kill -TERM "$pid"; wait "$pid"; rc=$?
+    touch "$TEST_TMPDIR/cancel"
+    left=$(cat "$SANDBOX_ROOT"/daemons/* 2>/dev/null | grep -c .)
+    assert_eq 130 "$rc" "exit status after SIGTERM during start-servers" || { cat "$TEST_TMPDIR/start.out" >&2; return 1; }
+    assert_contains "$(cat "$TEST_TMPDIR/start.out")" "interrupted; stopping this run" || return 1
+    assert_eq 0 "$left" "daemons left running" || return 1
+}
+
+# A second SIGTERM while the handler is stopping the daemons does not cut
+# the stop short (IO-041): it says the stop is still going on, every daemon
+# is stopped, and the status is 130. One ssh at a time, and h1's
+# stop-server held: on 2.13.2 the second signal ended the process before
+# it reached h2.
+test_second_sigterm_does_not_cut_the_stop_short() {
+    io007_tools || { echo "(no pgrep/pkill/setsid: skipped)"; return 0; }
+    sandbox_two_hosts h1 h2
+    hold_ssh h1 stop-server
+    export SANDBOX_IPERF_SECONDS=30
+    PATH="$FAKE_BIN:$PATH" bash "$ORCH" --ssh-jobs 1 --start-delay 0 --duration 1 start parallel \
+        > "$TEST_TMPDIR/start.out" 2>&1 &
+    local pid=$! rc left
+    for _ in $(seq 1 200); do
+        [ "$(wc -l < "$SANDBOX_ROOT/iperf_clients.log")" -ge 2 ] && break
+        sleep 0.1
+    done
+    kill -TERM "$pid"
+    for _ in $(seq 1 200); do [ -e "$TEST_TMPDIR/held_stop-server" ] && break; sleep 0.1; done
+    if [ ! -e "$TEST_TMPDIR/held_stop-server" ]; then
+        touch "$TEST_TMPDIR/release"; wait "$pid"; pkill -f -- "$TEST_TMPDIR" 2>/dev/null
+        echo "the handler never reached stop-servers" >&2; cat "$TEST_TMPDIR/start.out" >&2
+        return 1
+    fi
+    kill -TERM "$pid"
+    sleep 0.5
+    touch "$TEST_TMPDIR/release"
+    wait "$pid"; rc=$?
+    left=$(cat "$SANDBOX_ROOT"/daemons/* 2>/dev/null | grep -c .)
+    assert_eq 0 "$left" "daemons left running" || { pkill -f -- "$TEST_TMPDIR" 2>/dev/null; cat "$TEST_TMPDIR/start.out" >&2; return 1; }
+    wait_for_no_leftovers || { cat "$TEST_TMPDIR/start.out" >&2; return 1; }
+    assert_eq 130 "$rc" "exit status after two SIGTERMs" || { cat "$TEST_TMPDIR/start.out" >&2; return 1; }
+    assert_contains "$(cat "$TEST_TMPDIR/start.out")" "still stopping this run" || return 1
+}
+
 test_dry_run_shows_the_real_transport() {
     install_fake_ssh
     write_server_list 2001:db8::1 h2 >/dev/null
@@ -830,6 +915,31 @@ test_dir_holding_a_file_the_tool_did_not_write_is_refused() {
         assert_contains "$RUN_OUT" "did not write: notes.txt" "($cmd)" || return 1
     done
     [ -f "$rd/notes.txt" ] && [ -f "$rd/run_iperf_h1_old.sh" ] || { echo "files were removed from the refused dir" >&2; return 1; }
+}
+
+# A run whose cleanup fails on a host still prints its whole report, and
+# then exits 1 naming the step and the host (IO-045); 2.13.2 stopped at the
+# cleanup, before the report. Without --keep-going, so doctor must pass:
+# skipped where numpy and matplotlib are missing (the Python 3.6 job).
+# Each host has a work directory of its own (a relative one); h1's holds a
+# note of someone else's. --duration 10 is what the sandbox's iperf reports.
+test_cleanup_failure_still_prints_the_report_then_exits_1() {
+    if ! python3 -c 'import numpy, matplotlib' 2>/dev/null; then
+        echo "    SKIP test_cleanup_failure_still_prints_the_report_then_exits_1: no numpy/matplotlib"
+        return 0
+    fi
+    sandbox_two_hosts h1 h2
+    local rd; rd="$(sandbox_host_root h1)/work"
+    mkdir -p "$rd" && chmod 0700 "$rd"
+    echo notes > "$rd/notes.txt"
+    orch --remote-dir work --start-delay 0 --duration 10 run
+    assert_status 1 "$RUN_RC" "run with a foreign file on h1" || return 1
+    assert_contains "$RUN_OUT" "cleanup had 1 failure(s)" || return 1
+    assert_contains "$RUN_OUT" "Pivot table" "the pivot should be printed" || return 1
+    assert_contains "$RUN_OUT" "Throughput summary across" "the summary should be printed" || return 1
+    local last; last=$(printf '%s\n' "$RUN_OUT" | tail -n 1)
+    assert_contains "$last" "run: 1 step(s) failed: cleanup (h1)" "the last line" || return 1
+    [ -f "$rd/notes.txt" ] || { echo "the note was removed" >&2; return 1; }
 }
 
 # Without --yes, off a terminal, clean does nothing at all: not even stop.
@@ -1118,6 +1228,77 @@ test_finished_run_leaves_no_sid_file_and_clean_removes_one() {
     [ ! -e "$REMOTE_DIR" ] || { echo "REMOTE_DIR survived: $(ls -A "$REMOTE_DIR")" >&2; return 1; }
 }
 
+# ---- The round's sessions open --ssh-jobs at a time (IO-042) ---------------
+
+# count_logins REGEX: an ssh that, for a command matching REGEX, takes 0.3 s
+# to "log in" before the remote command starts, and records in
+# $TEST_TMPDIR/logins_seen how many such logins were under way at once.
+count_logins() {
+    mv "$FAKE_BIN/ssh" "$FAKE_BIN/ssh.counted"
+    mkdir -p "$TEST_TMPDIR/logging_in"
+    {
+        echo '#!/usr/bin/env bash'
+        printf 'dir=%q; real=%q; re=%q\n' "$TEST_TMPDIR" "$FAKE_BIN/ssh.counted" "$1"
+        cat <<'EOF'
+if [[ "$*" =~ $re ]]; then
+    touch "$dir/logging_in/$$"
+    sleep 0.3
+    ls "$dir/logging_in" | wc -l >> "$dir/logins_seen"
+    rm -f "$dir/logging_in/$$"
+fi
+exec "$real" "$@"
+EOF
+    } > "$FAKE_BIN/ssh"
+    chmod +x "$FAKE_BIN/ssh"
+}
+
+# logins_at_once: the most logins count_logins saw under way at once.
+logins_at_once() { sort -n "$TEST_TMPDIR/logins_seen" 2>/dev/null | tail -n 1; }
+
+# --ssh-jobs 2 on six hosts: the parallel round logs in at most two at a
+# time (2.13.2 opened all six at once), and every host still starts its
+# tests at the scheduled moment.
+test_parallel_round_opens_its_sessions_ssh_jobs_at_a_time() {
+    sandbox_two_hosts h1 h2 h3 h4 h5 h6
+    count_logins "\.sh' [0-9]+\$"
+    orch --ssh-jobs 2 --start-delay 5 --duration 1 run-tests parallel
+    assert_status 0 "$RUN_RC" "parallel round: $RUN_OUT" || return 1
+    assert_eq 6 "$(grep -c . "$TEST_TMPDIR/logins_seen")" "round logins counted" || return 1
+    assert_eq 2 "$(logins_at_once)" "logins under way at once, --ssh-jobs 2" || return 1
+    assert_not_contains "$RUN_OUT" "past the scheduled start" || return 1
+    local at starts
+    at=$(grep -oE "\.sh' [0-9]+" "$FAKE_SSH_LOG" | awk '{print $2}' | sort -u)
+    assert_eq 1 "$(printf '%s\n' "$at" | grep -c .)" "one scheduled start: $at" || return 1
+    starts=$(cat "$REMOTE_DIR"/iperf_test_*.log | grep -oE 'test_start=[0-9]+' | cut -d= -f2 | sort -n)
+    assert_eq 30 "$(printf '%s\n' "$starts" | grep -c .)" "test logs" || return 1
+    local first last
+    first=$(printf '%s\n' "$starts" | head -n 1); last=$(printf '%s\n' "$starts" | tail -n 1)
+    [ "$first" -ge "$at" ] && [ $((last - first)) -le 1 ] || {
+        echo "scheduled start $at, tests started from $first to $last" >&2; return 1
+    }
+}
+
+# rolling mode opens its sessions the same way.
+test_rolling_opens_its_sessions_ssh_jobs_at_a_time() {
+    sandbox_two_hosts h1 h2 h3 h4 h5 h6
+    count_logins 'PEERS=\('
+    orch --ssh-jobs 2 --duration 1 --total-time 2 run-tests rolling
+    assert_status 0 "$RUN_RC" "rolling round: $RUN_OUT" || return 1
+    assert_eq 6 "$(grep -c . "$TEST_TMPDIR/logins_seen")" "rolling logins counted" || return 1
+    assert_eq 2 "$(logins_at_once)" "logins under way at once, --ssh-jobs 2" || return 1
+}
+
+# Opening the sessions one at a time takes longer than a 1 s --start-delay:
+# the round says the hosts did not start together, naming --start-delay.
+test_round_that_opens_past_its_start_says_so() {
+    sandbox_two_hosts h1 h2 h3 h4 h5 h6
+    count_logins "\.sh' [0-9]+\$"
+    orch --ssh-jobs 1 --start-delay 1 --duration 1 run-tests parallel
+    assert_status 0 "$RUN_RC" "parallel round: $RUN_OUT" || return 1
+    assert_contains "$RUN_OUT" "past the scheduled start" || return 1
+    assert_contains "$RUN_OUT" "raise --start-delay (now 1 s)" || return 1
+}
+
 ADV_TESTS=(
     test_remote_dir_quote_reaches_host_literally_in_cleanup
     test_server_bind_quote_reaches_host_literally
@@ -1159,6 +1340,8 @@ ADV_TESTS=(
     test_collect_keeps_only_this_hosts_cpu_status_and_daemon_files
     test_relative_remote_dir_collects
     test_sigterm_during_collect_in_all_still_stops_daemons
+    test_sigterm_while_start_starts_the_daemons_stops_them
+    test_second_sigterm_does_not_cut_the_stop_short
     test_dry_run_shows_the_real_transport
     test_world_writable_remote_dir_with_planted_symlink_is_refused
     test_run_tests_refuses_a_script_in_a_writable_remote_dir
@@ -1170,6 +1353,7 @@ ADV_TESTS=(
     test_unsafe_remote_dir_values_are_refused_before_any_host
     test_home_directory_on_the_host_is_refused
     test_dir_holding_a_file_the_tool_did_not_write_is_refused
+    test_cleanup_failure_still_prints_the_report_then_exits_1
     test_clean_without_yes_is_refused_off_a_terminal
     test_clean_removes_the_tools_own_files_and_the_dir
     test_cleanup_does_not_wait_on_the_account_server
@@ -1183,6 +1367,9 @@ ADV_TESTS=(
     test_stale_sid_file_never_signals_another_session
     test_stop_run_stops_the_runs_own_session
     test_finished_run_leaves_no_sid_file_and_clean_removes_one
+    test_parallel_round_opens_its_sessions_ssh_jobs_at_a_time
+    test_rolling_opens_its_sessions_ssh_jobs_at_a_time
+    test_round_that_opens_past_its_start_says_so
 )
 
 for t in "${ADV_TESTS[@]}"; do

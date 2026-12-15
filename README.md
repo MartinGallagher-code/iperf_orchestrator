@@ -102,13 +102,15 @@ workflow):
 3. It stops the daemons.
 4. It exits with status 130.
 
+This holds from the first step of each: in `start`, also while it is still starting the daemons. Once the stop has begun, a second Ctrl-C or SIGTERM does not cut it short: it prints a line saying the stop is still going on, and the stop finishes. It ends once every host has answered, or ssh has given up on it (after `ConnectTimeout`, 10 seconds in the default `SSH_OPTS`). `kill -9` still ends it at once, and leaves running whatever it had not stopped yet.
+
 A real ssh does not end a remote command when its client dies. Before 2.8.3, those scripts ran on to the end of the round (in rolling mode, to the end of `--total-time`) and then wrote `DONE`. Each host's part is found through the session id it records as it starts: `iperf_run_<host>_<run-id>.sid` in `REMOTE_DIR`, removed again when it finishes. It is stopped only if that session still belongs to this run. `status` then shows the host as `INTERRUPTED`.
 
 Not sure what to ask for? `./iperf-orchestrator.sh hints` turns a goal into
 the command that gets you there. The classic one-liner still works too:
 `./iperf-orchestrator.sh --servers servers.txt all`.
 
-Each invocation that produces results creates a fresh timestamped run directory under `./results/<run-id>/`, and a `./results/latest` symlink is updated to point at it. Analysis subcommands default to following `latest`; pass `--run-id <id>` to address an older run.
+Each invocation that produces results creates a fresh timestamped run directory under `./results/<run-id>/`, and a `./results/latest` symlink is updated to point at it. Analysis subcommands default to following `latest`; pass `--run-id <id>` to address an older run. One exception: `run-tests` without `--run-id`, when `latest` names a run that `create-scripts` staged and whose round has not begun, runs that run (it logs `Run ID: <id> (staged by create-scripts)`) and writes and copies its scripts again with its own settings, so `create-scripts`, `distribute-scripts`, `run-tests` make one run. A run staged and never run is picked up by the next `run-tests`, under its old timestamp.
 
 Results in `./results/<run-id>/`:
 - `iperf_results.csv` — every test, both directions, fully parsed
@@ -179,6 +181,8 @@ EXECUTION:
                          distribute-scripts for non-rolling modes, and stops if
                          distribution failed on a host unless --keep-going. MODE is
                          parallel | sequential-host | sequential-pair | rolling.
+                         Without --run-id, runs the run create-scripts staged
+                         if its round has not begun; else starts a new run.
   collect-results        Pull logs back as a tar archive per host
   stop-servers           Stop the iperf daemons start-servers started, no others
   cleanup --yes          Remove $REMOTE_DIR on every host (its own files only)
@@ -208,6 +212,24 @@ CONVENIENCE:
                              (also --help-advanced)
   version                    Print the version and licence (also --version)
 ```
+
+`-h`, `--help`, `--help-advanced` and `--version` work anywhere on the line
+before a `--`, after a command too: `stop --help` prints the help and stops
+nothing, and `start-servers --version` prints the version and contacts no host.
+(2.13.2 and earlier handed the word to the command instead: `stop --help`
+stopped every daemon, and `run --help` was refused as an unknown argument.)
+After a `--` they are the command's own arguments.
+
+A command takes only the arguments shown above, and refuses anything else
+before it contacts a host or writes a file, with exit status 1: a host name,
+a stray word, or a global flag misspelt after the command.
+`stop-servers node03` stops with `stop-servers: unknown argument: node03
+(stop-servers takes no arguments)`, and `check-iperf --typo` names the
+command as well as the flag. `run-tests` takes one mode at most, so
+`run-tests parallel rolling` and `run-tests parallel --for 60` (`--for`
+belongs to `run`) are refused too. `help`, `help-advanced` and `version` run
+whatever follows them. (2.13.2 and earlier dropped such words unseen and did
+the whole job: `stop-servers node03` stopped the daemon on every host.)
 
 The orchestrator is **stateless**: nothing persists between invocations except the contents of the results directory. `status` derives state by probing hosts directly. Server lists are passed via `--servers`/`IPERF_SERVERS`/`./servers.txt` — or carried by the plan file. Each pipeline run creates a fresh `<results>/<run-id>/` directory; `<results>/latest` is updated to point at the most recent one.
 
@@ -272,6 +294,16 @@ leaves them out when they are only the built-in defaults (up to 2.13.2 it
 never wrote them, so re-running it lost them). Values cannot contain
 whitespace.
 
+A `mode=` (or `IPERF_MODE`) that is not one of the four modes is refused by
+`gen`, `start`, `run`, `all` and `run-tests` before they contact a host:
+`start: unknown mode 'paralel' from IPERF_MODE / mode= in the plan
+./iperf_plan.conf (expected parallel, sequential-host, sequential-pair or
+rolling)`. A mode given on the command line wins over the plan's, so
+`gen parallel` writes a plan with it repaired. (2.13.2 and earlier did not
+check it when the plan was read: `gen` copied it into the plan it wrote, `run`
+and `all` refused it as `cmd_all: unknown argument`, and `start` started every
+daemon before it stopped at the tests.)
+
 **When a plan is loaded.** Every command loads `./iperf_plan.conf` from the
 current directory whenever that file exists, unless `--plan FILE` or
 `$IPERF_PLAN` names another plan. Its settings then apply like flags you
@@ -325,16 +357,16 @@ IPERF_DURATION=60 ./iperf-orchestrator.sh all          # env var still works
 | Env var | Flag | Default | Purpose |
 |---|---|---|---|
 | `IPERF_PLAN` | `--plan` | `./iperf_plan.conf` when it exists | plan file written by `gen` |
-| `IPERF_MODE` | *(plan `mode=` key)* | `parallel` | default run mode when none is passed |
+| `IPERF_MODE` | *(plan `mode=` key)* | `parallel` | default run mode when none is passed; `gen`, `start`, `run`, `all` and `run-tests` refuse one that is not `parallel`, `sequential-host`, `sequential-pair` or `rolling` before contacting any host (exit 1). A mode on the command line wins, so `gen parallel` repairs a plan with a bad `mode=` |
 | `IPERF_SERVERS` | `--servers`, `-s` | plan hosts, else `<script-dir>/servers.txt` (`./servers.txt` for the installed command) | server list path |
 | `RESULTS_BASE` | `--output`, `-o` | plan `output=`, else `<script-dir>/results` (`./results` for the installed command) | base directory for run subdirs |
 | `IPERF_RUN_ID` | `--run-id` | auto-timestamp on write; `latest` symlink on read | which run subdir to address: letters, digits, `.`, `_` and `-` (see **Values that are refused**) |
 | `IPERF_PORT` | `--port` | `5001` | iperf2 listening port |
 | `IPERF_DURATION` | `--duration`, `-d` | `10` | seconds per test |
-| `IPERF_TEST_TIMEOUT` | `--test-timeout` | `duration + 30` | hard cap per iperf -c, enforced with coreutils `timeout` on the remote host; `0` disables |
-| `IPERF_SINGLE_SERVER` | `--single-server` | *(unset)* | sequential-host mode only: one all→one round against this host instead of the host-at-a-time sweep |
+| `IPERF_TEST_TIMEOUT` | `--test-timeout` | `duration + 30` | hard cap per iperf -c, enforced with coreutils `timeout` on the remote host; `0` disables; otherwise it must be longer than the duration (see **Run modes**) |
+| `IPERF_SINGLE_SERVER` | `--single-server` | *(unset)* | sequential-host mode only: one all→one round against this host instead of the host-at-a-time sweep; `run`, `all` and `start` refuse it with another mode, or for a host not in the list, before any host is contacted |
 | `IPERF_STREAMS` | `--streams`, `-P` | `1` | parallel TCP streams within each test (iperf2 `-P`) |
-| `IPERF_SSH_JOBS` | `--ssh-jobs`, `-j` | 4×cores, capped at 32 | max concurrent SSH/SCP fan-out (capped concurrency) |
+| `IPERF_SSH_JOBS` | `--ssh-jobs`, `-j` | 4×cores, capped at 32 | max concurrent SSH/SCP fan-out (capped concurrency) for every step that reaches the hosts; the round (`run-tests`) opens its sessions this many at a time |
 | `IPERF_TOTAL_TIME` | `--total-time` | `300` | rolling mode wall-time (seconds) |
 | `IPERF_HOST_FLOWS` | `--host-flows` | `1` | concurrent iperf processes per directed edge (parallel/sequential) or per-host concurrency cap (rolling) |
 | `IPERF_BANDWIDTH` | `--bandwidth`, `-b` | *(unset)* | cap each stream's target rate (iperf2 `-b`), e.g. `100m`, `1g` — lowercase for Mb/s and Gb/s; see **Rate units** below |
@@ -343,7 +375,7 @@ IPERF_DURATION=60 ./iperf-orchestrator.sh all          # env var still works
 | `IPERF_MSS` | `--mss`, `-M` | *(unset)* | TCP maximum segment size (iperf2 `-M`) |
 | `IPERF_NO_NAGLE` | `--no-nagle`, `-N` | `0` | `1` disables Nagle's algorithm (iperf2 `-N`); `0` or `1` only |
 | `IPERF_BIND` | `--bind`, `-B` | *(unset)* | run the tests over the NIC matching this pattern instead of the login address (see the `--bind` section below) |
-| `IPERF_SERVER_BIND` | `--server-bind` | the `--bind` pattern | bind each `iperf -s` daemon to its matching NIC too |
+| `IPERF_SERVER_BIND` | `--server-bind` | the `--bind` pattern | bind each `iperf -s` daemon to its matching NIC too; `any` starts the daemons without `-B`, on every address |
 | `IPERF_DRY_RUN` | `--dry-run`, `-n` | `0` | `1` prints SSH/SCP commands (on the error output) instead of executing, and changes nothing under `RESULTS_BASE`; `0` or `1` only |
 | `IPERF_VERBOSITY` | `--verbose`/`-v`, `--quiet`/`-q` | `1` | `-v` traces every ssh/scp invocation on the error output; `-q` suppresses non-WARN/ERROR logs |
 | `SSH_USER` | `--ssh-user`, `-u` | `$USER` | SSH login user: letters, digits, `.`, `_`, `@` and `-` (see **Values that are refused**) |
@@ -415,8 +447,9 @@ matches `eth10`. Check a pattern on a host with
 
 - **Before any test starts**, the orchestrator SSHes to every host (over its
   login address, `--ssh-jobs` at a time) and resolves the pattern to that
-  host's data-plane address. If any host has no matching interface, the run
-  stops there and names those hosts, before a mesh of broken tests is launched.
+  host's data-plane address, and `--server-bind`'s too when it has a pattern
+  of its own. If any host has no matching interface for either, the run stops
+  there and names those hosts, before a mesh of broken tests is launched.
 - **Each client binds and dials the data plane.** Every `iperf -c` binds its
   source to its own host's matching address (`-B <ip>`) and connects to the
   *peer's* data-plane address rather than the peer's login address. Results
@@ -428,14 +461,31 @@ matches `eth10`. Check a pattern on a host with
   wrong way then fails loudly rather than quietly measuring the management
   network. A host with no matching interface fails `start-servers`. Give
   `--server-bind` its own pattern when the daemons should listen on a different
-  NIC from the one the clients send from.
+  NIC from the one the clients send from: each client then dials the peer's
+  `--server-bind` address, where its daemon listens, and still binds its
+  source to its own `--bind` address (or to none, without `--bind`). Older
+  versions had the clients dial the peer's `--bind` address, where no daemon
+  listened, so every test was refused. An empty `--server-bind` is one not
+  given, and follows `--bind` too.
+- **`--server-bind any` keeps the daemons on every address.** With it,
+  `start-servers` starts `iperf -p PORT -s` with no `-B`, and the clients still
+  bind and dial as `--bind` says. It works the same as `IPERF_SERVER_BIND=any`
+  and as `server_bind=any` in the plan. `any` is never matched as a pattern: to
+  match an interface whose name holds `any`, write the pattern another way,
+  such as `'an[y]'`.
 - **Everything else stays on the login address.** SSH, `scp`, `status`,
   `collect-results` and `cleanup` are unaffected; only iperf traffic moves.
 
 Every mode honours it, `rolling` included. Both are plan settings (`bind=` and
 `server_bind=`), so a plan written with `gen --bind PATTERN` applies it to
-every later command. A pattern can go into the plan only if it contains no
-whitespace.
+every later command. `gen` writes `server_bind=` as `--server-bind` was given
+(by the flag, the variable or the plan), and leaves it empty when it only
+follows `--bind`, so the daemons follow a later `--bind`, or `bind=` edited in
+the plan, too. An older `gen --bind PATTERN` also wrote
+`server_bind=PATTERN`, which then held the daemons on that pattern; such a
+plan keeps it when `gen` runs again, so empty `server_bind=` by hand to have
+the daemons follow `bind=`. A pattern can go into the plan only if it contains
+no whitespace.
 
 **Where it shows up.** Each host's session log (`logs/run_<host>.log`, or
 `logs/rolling_<host>.log` in rolling mode) carries a
@@ -451,7 +501,7 @@ Setup and teardown subcommands (`check-iperf`, `check-servers`, `start-servers`,
 
 The default is derived from the orchestrator host's core count (4× cores, floor 4, capped at 32), which keeps its SSH agent and the per-host sshd happy on most fleets. Bump it (e.g. `--ssh-jobs 64`) when you have hundreds of hosts and the orchestrator's CPU/network can absorb it; lower it if `MaxStartups` on your sshds rejects connections.
 
-The actual `run-tests parallel` mode is *not* throttled by `--ssh-jobs` — it has to open one SSH session per host simultaneously to hit the synchronized start barrier. `--ssh-jobs` only caps the setup/teardown fan-outs.
+The round (`run-tests`) caps how many of its sessions are logging in at once, which is what `MaxStartups` counts: a `parallel` round, an all-to-one round (`--single-server`) and `rolling` mode open their sessions at most `--ssh-jobs` at a time, each opening when an earlier one has started its host's part. Every session then stays open until its host's part ends, so all of them are open together during the round. The hosts still start together, at the scheduled moment, as long as `--start-delay` covers the opening; if opening the sessions runs past it, the round says so in a warning naming `--start-delay` (with `--start-delay 0` there is no scheduled moment to miss). Each host's `logs/run_<host>.log` (`rolling_<host>.log`) starts with `iperf-orchestrator: session open`, the line the orchestrator waits for.
 
 #### SSH key setup
 
@@ -465,7 +515,9 @@ Every connection uses `BatchMode=yes`, so any host still requiring a password wi
 
 #### `--keep-going` for `all`, `run`, `start` and `run-tests`
 
-`all --keep-going` continues past per-host failures (a single host failing `check-iperf` or `start-servers` no longer aborts the whole pipeline). Without it, the first step that records per-host failures aborts the pipeline. `run` passes the flag through to `all`, and `start --keep-going` runs the tests even when some hosts failed to start their daemon. `run-tests` stops when `distribute-scripts` (which it runs first) failed on any host; `run-tests --keep-going` runs the round on the hosts that got their script (since 2.9.0).
+`all --keep-going` continues past per-host failures (a single host failing `check-iperf` or `start-servers` no longer aborts the whole pipeline), prints its report, and exits 1 if any step failed (see **Exit status**). Without it, the first step up to the tests that records per-host failures aborts the pipeline; from the analysis on, a failure is reported at the end instead. `run` passes the flag through to `all`, and `start --keep-going` runs the tests even when some hosts failed to start their daemon. `run-tests` stops when `distribute-scripts` (which it runs first) failed on any host; `run-tests --keep-going` runs the round on the hosts that got their script (since 2.9.0). The banner `all` and `run` open with, which the run's `orchestrator.log` keeps, names `--keep-going` only when it was given: `=== Running full pipeline (run-tests mode: parallel, --keep-going)  ===`. (2.13.2 and earlier named it on every run, given or not.)
+
+When `all` or `run` stops with an error once `start-servers` has begun (a failed step without `--keep-going`, or a stop that `--keep-going` does not go past, such as a `--bind` pattern that matches no interface on a host), it stops this run's work and the daemons on every host it can reach before it exits, and says so in a line of its own. Its exit status stays that of the error, and the files on the hosts stay. `start` leaves its daemons running when it stops at a failed step, as it does when it finishes; `stop` stops them, and a second `start` uses the ones already listening.
 
 #### Exit status
 
@@ -474,10 +526,12 @@ Since 2.9.0 a host failure shows in the exit status, not only in a `WARN` line, 
 - `start-servers`, `stop-servers`, `distribute-scripts`, `collect-results` and `cleanup` exit **1** when any host failed, after doing what they could on the rest. The `WARN` line names the hosts that failed. `stop` follows `stop-servers`.
 - `check-iperf` exits **1** when any host is not `INSTALLED` (`UNREACHABLE`, `MISSING` or `WRONG_VERSION`), and `check-servers` when it could not ask a host (`UNREACHABLE`, or `UNKNOWN`: no `/proc` and no `ps` there), after printing every host; the `WARN` line names them. A missing `mpstat` is not a failure, and `RUNNING` and `STOPPED` are answers, not failures. `status` prints the same tables and still exits 0. Up to 2.13.2 both checks exited 0 whatever they found.
 - `run-tests` exits **1** without running a round when `distribute-scripts` failed on any host, unless `--keep-going`.
-- `all` (and so `run`) and `start` stop with exit 1 at the first step with a host failure, unless `--keep-going`; for `all` that is `check-iperf` when a host is not ready, before any daemon is started (up to 2.13.2 the checks never failed, and it stopped a step later, at `start-servers`). `clean` exits 1 when a host still has leftovers.
-- `summarize` and `process` go on to analyse whatever `collect-results` brought back. A host that could not be collected from does not by itself make them fail; the `WARN` line names it, and the analysis steps fail as before when there is nothing to analyse.
+- `start` stops with exit 1 at the first step with a host failure, unless `--keep-going`; `clean` exits 1 when a host still has leftovers.
+- `run` and `all` exit **0** only when every step succeeded on every host, `doctor` included; otherwise they exit **1**, and their last line names each step that failed and its hosts, as in `WARN: run: 2 step(s) failed: start-servers (node06); cleanup (node06)`. Up to the tests, a step with a host failure stops them there, unless `--keep-going`: the first is `check-iperf` when a host is not ready, before any daemon is started (up to 2.13.2 the checks never failed, and they stopped a step later, at `start-servers`). From the analysis on (`process`, `stop-servers`, `cleanup`) a failure no longer stops them before their report: they go on with the steps that are left, print the whole report (the pivot, the result files and, for `run`, the throughput summary), and then exit 1. With `--keep-going` they go to the end as before, and exit 1 when any step failed on a host.
+- `process` runs every one of its steps (`collect-results`, `parse-csv`, `parse-cpu`, `make-pivot`, `make-heatmap`, and `export-overlay` when asked for) whatever an earlier one did, so that as much as possible is written, and analyses whatever `collect-results` brought back. It then exits **1** if any step failed, a host that could not be collected from included, and its last line names each, as in `WARN: process: 1 step(s) failed: make-heatmap`. `summarize` does the same with `process`'s steps and `results-summary`, after printing the pivot and the summary it could make. A step that cannot go on at all (`make-pivot` with no CSV) still stops them there with exit 1.
 - `make-heatmap` exits **1** when its Python cannot import numpy or matplotlib (it exited 2, the status of a refused setting, before), and `process`, which ends with `make-heatmap`, exits 1 with it (it used to exit 0 unless `--overlay` was on).
-- A setting refused at startup exits **2**: a number that is not one, a value outside the characters in **Values that are refused**, an unknown flag or command. Anything else refused before a host is contacted (a missing server list, a host name that cannot be one, a `--remote-dir` the tool will not delete) exits **1**.
+- A setting refused at startup exits **2**: a number that is not one, a value outside the characters in **Values that are refused**, an unknown flag or command. Anything else refused before a host is contacted (a missing server list, a plan named with `--plan` or `IPERF_PLAN` that does not exist, a host name that cannot be one, a `--remote-dir` the tool will not delete) exits **1**.
+- `help`, `help-advanced` and `version` (and `-h`, `--help`, `--help-advanced`, `--version`, and the banner with no command) are the exception: they run whatever is set, a number out of range and a named plan that does not exist included, and exit 0. `help-advanced` shows each setting as it stands, with a `WARN` line for one that every other command would refuse and `(not found)` beside a missing plan. (2.13.2 and earlier stopped them on both.)
 
 #### `--dry-run`, `--verbose`, `--quiet`
 
@@ -501,7 +555,15 @@ A dry run contacts no host and changes nothing under `RESULTS_BASE`. Its `DRY-RU
 | `sequential-host` | one host at a time runs all of its clients in parallel | ~N × (DURATION + 4 s) (~23 min) | clean numbers per host without inter-host interference |
 | `sequential-host --single-server HOST` | every *other* host targets just HOST, simultaneously (all→one) | START_DELAY + DURATION + 4 s (~44s) | incast: what one server's inbound looks like with the whole fleet converging on it |
 | `sequential-pair` | exactly one connection on the wire at any moment | ~N(N-1) × (DURATION + 4 s) (~38 h 30 min) | cleanest possible per-pair numbers; usually overkill |
-| `rolling` | each host independently picks its least-tested peer, runs one short iperf, repeats for `--total-time`; up to `--host-flows` concurrent flows per host | bounded by `--total-time` | only practical mode at very large N: per-host load is `--host-flows`, independent of fleet size |
+| `rolling` | each host independently picks its least-tested peer, runs one short iperf, repeats for `--total-time`; up to `--host-flows` concurrent flows per host | `--total-time`, plus at most one probe | only practical mode at very large N: per-host load is `--host-flows`, independent of fleet size |
+
+In `rolling` mode no probe starts once `--total-time` is up, even when a
+slot frees after it: the probes still running then are let finish, so a run
+lasts at most `--total-time` plus one probe (`--duration` and the launch
+jitter; its test time limit at worst), and each host's CPU sampler runs
+until they have. Earlier versions looked at the clock only before waiting
+for a free slot, so each host could start one more probe after the end,
+and stopped sampling at `--total-time`, before the last probes were done.
 
 Each round lasts at least DURATION + 4 seconds, because every run script
 samples the CPU for that long and waits for the sampler before it ends;
@@ -518,11 +580,17 @@ seconds; `--test-timeout SECONDS` overrides it, and `--test-timeout 0`
 disables the cap. A test killed by the cap has `# killed by test timeout
 after Ns` in its own test log, in every mode, and its row in
 `iperf_results.csv` is a `NO_SUMMARY` with `killed by test timeout after Ns`
-in the `error` column (and so in the overlays' `err=`). The sender's `[FAIL]`
-line in `logs/run_<host>.log` (`logs/rolling_<host>.log` in `rolling`) says
-the same. 2.13.2 and earlier said it only in the run scripts' `[FAIL]` line
-(`rolling`'s said `exit_status=124`), and the test log had just
-`# exit_status: 124`, which `parse-csv` now reads the same way.
+in the `error` column (and so in the overlays' `err=`). The sender's
+`[FAIL]` line in `logs/run_<host>.log` (`logs/rolling_<host>.log` in
+`rolling`) says the same. 2.13.2 and earlier said it only in the run
+scripts' `[FAIL]` line (`rolling`'s said `exit_status=124`), and the test
+log had just `# exit_status: 124`, which `parse-csv` now reads the same way.
+iperf2 prints a test's summary only when its `-t` window ends, so a cap that
+is not longer than the duration would kill every test before it reports: it
+is refused before anything runs, with exit status 2 and a message naming
+both settings, against the duration the run will use (`run --for N` sets it,
+outside `rolling`). (2.13.2 and earlier accepted it, and every direction
+came back `NO_SUMMARY` from a run that exited 0.)
 
 <!-- docs:end -->
 ---
@@ -531,7 +599,7 @@ the same. 2.13.2 and earlier said it only in the run scripts' `[FAIL]` line
 ## How it works
 
 ### Synchronized start (`parallel` mode)
-The orchestrator computes `start_time = now + START_DELAY` once locally, pushes that epoch timestamp to every host as a script argument, and each remote run-script sleeps until that epoch before launching iperf. All hosts start within a fraction of a second of each other.
+The orchestrator computes `start_time = now + START_DELAY` once locally, pushes that epoch timestamp to every host as a script argument, and each remote run-script sleeps until that epoch before launching iperf. All hosts start within a fraction of a second of each other. The sessions that carry it are opened `--ssh-jobs` at a time, so `--start-delay` has to cover opening all of them; the round warns when it did not.
 
 ### Per-host run scripts
 Generated locally with each host's targets baked in, then distributed once via scp. The remote side has no orchestration logic — it's just a target list, a synchronization barrier, mpstat in the background, and a fan-out of one-way `iperf -c` calls (one per target, or `--host-flows` per target, all backgrounded and `wait`-ed, each under the per-test time limit).
@@ -554,6 +622,20 @@ mean) so you can confirm the fan-out before the run starts.
 ### CPU sampling
 Each host runs `mpstat -P ALL 1 N` in the background, started right before iperf and running for `DURATION + 4` seconds; the run script waits for it, so every round lasts at least that long. The fallback (`/proc/stat` deltas) kicks in if mpstat isn't installed; the parser detects which format it's reading.
 
+Which hosts are sampled, and when:
+
+| Mode | Sampled |
+|---|---|
+| `parallel` | every host, through the one round (each sends and receives in it) |
+| `sequential-host` | in each round, its sender and every host it sends to |
+| `sequential-host --single-server HOST` | every sender and `HOST`, through the one round |
+| `sequential-pair` | in each round, its sender and its target |
+| `rolling` | every host, through `--total-time` and until its last probe has finished (a host with no enabled peers: `--total-time`) |
+
+A host that only receives in a round runs its run script as `<script> <start> '' receive`: it samples its CPU for the same `DURATION + 4` seconds as the sender and starts no client. That costs one more ssh session per receiver in each round (N-1 per round in `sequential-host`), and no round takes longer. Earlier versions sampled only the round's sender, so a receive-side fault (every receive interrupt landing on one core) never showed in the sequential modes, and a `--single-server` target had no CPU log at all.
+
+Each round adds its samples to the host's `cpu_<host>_<run-id>.log`, so in the sequential modes the log holds every round the host took part in, sending or receiving (in `sequential-pair` earlier versions kept only its last round). `parse-cpu` takes its peaks and means over all of them; with the `/proc/stat` fallback it takes deltas within each round, never across the gap between two. Each round's session output is kept the same way, in `logs/run_<host>.log`, after a line naming the round.
+
 The bar chart annotates each host's bar with peak CPU. Three patterns to watch for:
 
 | Pattern | What it usually means |
@@ -567,6 +649,8 @@ For each host, one ssh + one scp + one local untar — instead of N-1 individual
 
 ### Hostname sanitization in filenames
 Server-list entries like `2001:db8::1` or `[fe80::1]` are sanitized when used in filenames (`iperf_test_<src>_to_<dst>_<run-id>.log`, `cpu_<host>_<run-id>.log`, `run_<host>_<run-id>.sh`, the per-host tarballs): colons, slashes, square brackets and whitespace become `_`, so the path is well-formed on every filesystem. The real name travels in each file's header (`# pair_a=…`, `# host=…`) and the parsers read it from there, so the CSV shows hosts exactly as the server list names them, and an IPv6 address no longer produces broken paths or silently dropped logs. Either spelling works for the transfers too: `ssh` is given the bare address (it cannot resolve `[fe80::1]`), and `scp` the bracketed one (it splits `user@2001:db8::1:/path` at the first colon, at host `2001`). Before 2.6.4 a bracketed entry failed at `ssh` and a bare one sent `scp` to the wrong host.
+
+Two entries whose file names would be the same, such as `node:1` and `node_1` (both `run_node_1_<run-id>.sh`), would write over each other's scripts and logs, so a server list holding them is refused before any host is contacted, naming both, and so is a list that names the same host twice. (2.13.2 and earlier only warned about a host listed twice, and the run then failed in `create-scripts`; two entries that shared file names were not noticed at all.)
 
 ### Heatmap auto-degradation
 Cell annotations, axis labels, and figure size adapt to N:
@@ -977,6 +1061,18 @@ line rate is itself a request for the overlay, so `process --overlay-out x.tsv`
 needs no separate `--overlay`. The environment variables only configure the
 export: to have `process` write it, set `IPERF_OVERLAY=1` as well.
 
+The values are checked when any command starts, with the other settings, from
+the flag or the variable: `--overlay-window` must be a whole number (0 or
+more), `--overlay-line-rate` a whole number of 1 or more, `--overlay-format`
+`tsv` or `ndjson`, and `--overlay-run` must hold no whitespace or `"` (spaces at
+its ends are dropped). A bad one stops every command but `help` and `version`
+with exit status 2, before any host is contacted. A `--overlay-map` that names
+no file is refused at the same point when an overlay was asked for
+(`export-overlay`, `--overlay` or `IPERF_OVERLAY=1`). (2.13.2 and earlier
+checked them only when `export-overlay` ran, which in a `run` or `all` is
+after every test, and `--overlay-window` not at all: a value that was not a
+whole number ended in a Python traceback.)
+
 | Flag | Env var | Default | Purpose |
 |---|---|---|---|
 | `--overlay` | `IPERF_OVERLAY` | `0` | also write the overlay during `process` (and so `summarize`, `run`, `all`) |
@@ -998,7 +1094,7 @@ export: to have `process` write it, set `IPERF_OVERLAY=1` as well.
 <!-- docs:run-directories -->
 ## Stateless mode and run directories
 
-There is no state file. Each invocation that produces results creates a fresh `./results/<run-id>/` directory (run-id = timestamp), and `./results/latest` is updated to point at it (a `--dry-run` does neither; see `--dry-run`). Read-side commands (`parse-csv`, `parse-cpu`, `make-pivot`, `make-heatmap`, `results-summary`, `export-overlay`) follow `latest` by default, or take `--run-id <id>` to address a specific run. `status` derives state by probing hosts live (running `iperf -v` and `pgrep iperf` on each).
+There is no state file. Each invocation that produces results creates a fresh `./results/<run-id>/` directory (run-id = timestamp), and `./results/latest` is updated to point at it (a `--dry-run` does neither; see `--dry-run`). A run that starts in the same second as one whose directory is already there is given the next free name, `<timestamp>_2`, then `_3` and so on, so two commands started together, or one straight after another that failed part way, each get a run of their own; earlier versions wrote the second into the first one's directory. An explicit `--run-id` or `IPERF_RUN_ID` still names its run as given, existing or not. Read-side commands (`parse-csv`, `parse-cpu`, `make-pivot`, `make-heatmap`, `results-summary`, `export-overlay`) follow `latest` by default, or take `--run-id <id>` to address a specific run. `status` derives state by probing hosts live (running `iperf -v` and `pgrep iperf` on each).
 
 Every subcommand is safe to re-run individually. Common workflows:
 
@@ -1021,11 +1117,13 @@ Every subcommand is safe to re-run individually. Common workflows:
 ls results/
 ```
 
+**`status`'s progress lines.** For the latest run (or `--run-id`), `status` shows one line per host, from the host's status file and its count of test logs: `NOT-STARTED` (its own tests have not begun), `RUNNING n/N tests` with the last line its status file holds, `DONE n/N tests`, `INTERRUPTED`, or `UNREACHABLE`. `N` is what the run gives the host in its mode: its directed pairs (a pair grid's row) times `--host-flows`, and `--host-flows` for a `--single-server` sender. A `sequential-pair` host's status file ends in `DONE` after each of its rounds, so until its last round is in, or the run has ended, it shows `WAITING n/N tests (between its rounds)`. The `--single-server` target sends nothing and shows `TARGET    receiving from K host(s)` (`received` once the run has ended). A `rolling` host has no count to reach, so no `/N`: it shows `RUNNING n tests so far` until its loop ends, then `DONE n tests` (the rolling loop writes the status file's `START` and `DONE` lines as the run scripts do; earlier versions wrote none, and a rolling run read `RUNNING` until its work directory was removed). `run-tests` records the run's mode and target in `.run_start` in the run directory as the run starts, and `.run_mode` when it ends; a run with no `.run_start` (made by an earlier version) is read as `parallel`. Earlier versions read every run that way, so a `sequential-pair` host read `DONE 1/2 tests` between its rounds, a `--single-server` sender `DONE 1/2 tests`, and the target `NOT-STARTED` throughout.
+
 ### Shared-FS safety on the remotes
 
 `REMOTE_DIR` (default `/tmp/iperf_orchestrator`) can point at a shared filesystem (NFS home, GPFS, etc.) while a run is in flight. Every remote-side file the orchestrator creates embeds both the sanitized hostname and the run-id, so hosts sharing the directory, and simultaneous or back-to-back runs, never overwrite each other's files.
 
-**Each run touches only its own files** (since 2.8.4). `distribute-scripts` clears out the files of an earlier attempt at the same run, `collect-results` lists the files to fetch, and `status` counts each host's logs so far. All three select exactly this run's test logs. A test log counts only if its name is `iperf_test_<src>_to_<dst>_<run-id>.log`, with `_f<N>` (a flow number) or `_<N>` (a rolling sequence number) before the run id where those apply. `<src>` and `<dst>` must be hosts in the server list. Status files are taken by their exact names, one per host. Before 2.8.4 these steps used globs such as `iperf_test_*_<run-id>.log`, which also match another run whose id ends in `_<run-id>`. A run `baseline` sharing a directory with a run `tuned_baseline` deleted that run's logs when it distributed its scripts, and collected them as its own.
+**Each run touches only its own files** (since 2.8.4). `distribute-scripts` clears out the files of an earlier attempt at the same run, `collect-results` lists the files to fetch, and `status` counts each host's logs so far. All three select exactly this run's test logs. A test log counts only if its name is `iperf_test_<src>_to_<dst>_<run-id>.log`, with `_f<N>` (a flow number) or `_<N>` (a rolling sequence number) before the run id where those apply. `<src>` and `<dst>` must be hosts in the server list. Status files and CPU logs are taken by their exact names, one per host. Before 2.8.4 these steps used globs such as `iperf_test_*_<run-id>.log`, which also match another run whose id ends in `_<run-id>`. A run `baseline` sharing a directory with a run `tuned_baseline` deleted that run's logs when it distributed its scripts, and collected them as its own.
 
 **Cleanup is not scoped by run.** `cleanup`, `clean`, and the last step of `all` and `run` remove every file the tool writes in `REMOTE_DIR` (any run's) and then the directory. On a shared filesystem that removes the directory for everyone, including the files of any other run still using it. Give concurrent runs their own `--remote-dir`, or use `start` / `summarize` / `stop` and clean up once every run sharing the directory has finished.
 
@@ -1050,7 +1148,7 @@ If another user already holds `/tmp/iperf_orchestrator` on a host, that host now
 
 Since 2.13.0 the tool stops only the iperf daemons it started, and makes sure the ones it starts are listening:
 
-- **`start-servers`** starts `iperf -p PORT -s` on each host (with `-B` for `--server-bind`), in the background with hang-ups ignored so that it outlives the ssh session, as `-D` did. It records the daemon's pid in `REMOTE_DIR/iperf_daemon_<host>_<port>.pid`, and what the daemon prints goes to the `.log` beside it. Then it waits up to 5 seconds for that pid to hold a listening socket on the port. It looks with `ss -ltnp`; without `ss`, through `/proc/net/tcp`; with neither, it settles for no bind error in the daemon's log after a second. If the daemon is not listening, `start-servers` stops it and fails for that host, quoting the last line this start wrote to the log. It adds the advice about a taken port (stop what holds it, or pick another `--port`) only when this start's log says the port is taken; for any other cause it names the log file on the host instead. A host with no `iperf` command is told "iperf2 is not installed", and one whose `iperf -v` says iperf 3 is told it has iperf3, before any daemon is started; up to 2.13.2 both got the advice about the port. Before 2.13.0 it ran `iperf -s -D`, which detaches before it binds: on a port someone else held, it printed "Running Iperf Server as a daemon", exited 0, and the daemon was gone a moment later. A daemon of the tool's own already listening on the port is left as it is. `collect-results` brings each host's daemon log (`iperf_daemon_<host>_<port>.log`, for the port in force) back into the run directory, whole and under its own name: it is per host and port, not per run, and every daemon started on that port appends to it, so it holds earlier runs' lines too. 2.13.2 and earlier never fetched it; they looked instead for an `iperf_server_<host>_<run-id>.log` that nothing writes, and the `-v` line said "server log" whatever came back. That line now names what each host's tarball brought back (client logs, daemon log, CPU log, status).
+- **`start-servers`** starts `iperf -p PORT -s` on each host (with `-B` for `--server-bind`, but not for `--server-bind any`), in the background with hang-ups ignored so that it outlives the ssh session, as `-D` did. It records the daemon's pid in `REMOTE_DIR/iperf_daemon_<host>_<port>.pid`, and what the daemon prints goes to the `.log` beside it. Then it waits up to 5 seconds for that pid to hold a listening socket on the port. It looks with `ss -ltnp`; without `ss`, through `/proc/net/tcp`; with neither, it settles for no bind error in the daemon's log after a second. If the daemon is not listening, `start-servers` stops it and fails for that host, quoting the last line this start wrote to the log. It adds the advice about a taken port (stop what holds it, or pick another `--port`) only when this start's log says the port is taken; for any other cause it names the log file on the host instead. A host with no `iperf` command is told "iperf2 is not installed", and one whose `iperf -v` says iperf 3 is told it has iperf3, before any daemon is started; up to 2.13.2 both got the advice about the port. Before 2.13.0 it ran `iperf -s -D`, which detaches before it binds: on a port someone else held, it printed "Running Iperf Server as a daemon", exited 0, and the daemon was gone a moment later. A daemon of the tool's own already listening on the port is left as it is. `collect-results` brings each host's daemon log (`iperf_daemon_<host>_<port>.log`, for the port in force) back into the run directory, whole and under its own name: it is per host and port, not per run, and every daemon started on that port appends to it, so it holds earlier runs' lines too. 2.13.2 and earlier never fetched it; they looked instead for an `iperf_server_<host>_<run-id>.log` that nothing writes, and the `-v` line said "server log" whatever came back. That line now names what each host's tarball brought back (client logs, daemon log, CPU log, status).
 - **`stop-servers`** (and so `stop`, `clean`, `all`, `run` and an interrupted run) reads that pid file. It stops the pid only while that pid is still `iperf -p PORT`, which it checks through `/proc`, or `ps` without it. A daemon that is already gone, or a pid that now belongs to something else, only loses its pid file. Before 2.13.0 it ran `pkill -f '^iperf -p PORT '`, which also killed any iperf daemon on that port that someone else had started. A host with neither `/proc` nor `ps` fails rather than guesses. `pkill` and `pgrep` are no longer needed.
 - **`check-servers`** (and the Daemons part of `status`) reports `RUNNING pid N: …` only for that daemon on `--port`. Before 2.13.0 it reported any iperf process at all, on any port. `STOPPED` means the host answered and has no such daemon; `UNKNOWN`, that it has neither `/proc` nor `ps` to look at the recorded pid; `UNREACHABLE`, that ssh could not log in, so the host was not asked (its daemon may well be running). Up to 2.13.2 a host ssh could not reach was reported `STOPPED`.
 - A host without `ip` is told so when `--server-bind` or `--bind` needs it, instead of being told that the pattern matched no interface.
@@ -1075,8 +1173,9 @@ Since 2.11.0 a value that can never be a run id, a path, a user name, an iperf v
 | iperf values | `--bandwidth`, `--length`, `--window`, `--mss`, their `IPERF_*` variables and plan keys | letters, digits, `.`, `,`, `:`, `+` and `-`, in words separated by spaces (split into words, as always) |
 | host | server-list and plan host lines, `--single-server` | letters, digits, `.`, `_`, `:`, `%` and `-`; an IPv6 address may be in one pair of `[ ]` (`[fe80::1%eth0]`) |
 | on/off setting | `IPERF_NO_NAGLE` and plan `no_nagle=`, `IPERF_DRY_RUN`, `IPERF_ALLOW_SHARED_REMOTE_DIR`, `IPERF_OVERLAY`, `IPERF_OVERLAY_APPEND`, `IPERF_OVERLAY_REDUCE`, `IPERF_OVERLAY_META` | `0` or `1` (empty is the default). Up to 2.13.2 anything else, `yes`, `true` and `on` included, was silently off: `no_nagle=yes` ran without `-N`, and `IPERF_DRY_RUN=true` ran for real |
+| overlay values | `--overlay-window`, `--overlay-line-rate`, `--overlay-format`, `--overlay-run`, `--overlay-map` and their `IPERF_OVERLAY_*` variables | a whole number (0 or more) for the window, 1 or more for the line rate; `tsv` or `ndjson`; a run label with no whitespace or `"`; a map file that exists, when an overlay is asked for (see **Export options**) |
 
-A refused setting stops the command with exit status 2 and names the value and every place it can be set. So does a number that is not one or is out of range (`--port`, `--duration`, `--streams`, `--host-flows`, `--total-time`, `--ssh-jobs`, `--start-delay`); when it came from the plan, the message names the plan's key and the plan file too: `IPERF_STREAMS / --streams / streams= in the plan ./iperf_plan.conf must be a non-negative integer (got 'four')` (up to 2.13.2 it named only the flag and the variable). A refused host stops every command that contacts hosts (`status` included) with exit status 1 and lists every entry it refused; `gen` writes no plan from such a list. `--bind` and `--server-bind` are patterns matched against `ip addr` output, not values, and are not checked. `help` and `version` still run whatever is set.
+A refused setting stops the command with exit status 2 and names the value and every place it can be set. So does a number that is not one or is out of range (`--port`, `--duration`, `--streams`, `--host-flows`, `--total-time`, `--ssh-jobs`, `--start-delay`); when it came from the plan, the message names the plan's key and the plan file too: `IPERF_STREAMS / --streams / streams= in the plan ./iperf_plan.conf must be a non-negative integer (got 'four')` (up to 2.13.2 it named only the flag and the variable). A refused host stops every command that contacts hosts (`status` included) with exit status 1 and lists every entry it refused; `gen` writes no plan from such a list. A server list (or a pair grid's header) that holds the same entry twice, or two entries that would share file names (see **Hostname sanitization in filenames**), is refused the same way, with each such entry named. `--bind` and `--server-bind` are patterns matched against `ip addr` output, not values, and are not checked. `help` and `version` still run whatever is set.
 
 A run that an earlier version made with an id outside the set (`--run-id 'nightly run'`) can still be followed through `latest`, but no longer named with `--run-id`: rename its directory under `results/` to address it.
 
@@ -1101,7 +1200,7 @@ With one full-duplex test per pair, somebody had to be the client, and "lex-smal
 A subtle bug in early versions: `parallel` mode synchronized the *start* of each host but each host then ran its iperf3 calls in a serial `for` loop. So all hosts started at T+0, but A→B finished before A→C started. The whole point of parallel mode is to load the wire all at once; we were missing it. Fixed by backgrounding each `iperf` call with `&` and `wait`-ing for the whole batch on each host.
 
 ### CPU sampling has to run on every host, including the no-client one
-In a full mesh every host has client work, but a pair grid can leave a host with no outbound tests at all (a blank grid row). That host's CPU is still doing real work, terminating every inbound flow, so it still needs to be sampled. The run-script keeps the mpstat sampler running even when its target list is empty.
+In a full mesh every host has client work, but a pair grid can leave a host with no outbound tests at all (a blank grid row). That host's CPU is still doing real work, terminating every inbound flow, so it still needs to be sampled. The run-script keeps the mpstat sampler running even when its target list is empty. The sequential modes need the same for the hosts receiving in each round, which send nothing in it: their run scripts run as `receive`, sampling only (see **CPU sampling**).
 
 ### Synchronized barrier instead of locks/coordination
 The first design considered something like a GPIO-style "everyone signal ready" barrier. Vastly simpler: pick a future epoch timestamp, push it to every host, each host sleeps until then. No coordination, no failure modes around partial-readiness, no protocol to debug. Just a number.
@@ -1176,13 +1275,17 @@ A second common surprise: `peak_total_pct` is 30% but `peak_softirq_pct` is 100%
 results/
   latest -> 2026-05-05_14-22-01    # symlink to most recent run
   2026-05-05_14-22-01/
-    .run_mode                      # parallel | sequential-host | sequential-pair | rolling
+    .run_start                     # mode=... (and single_server=HOST), written as the run starts
+    .run_mode                      # parallel | sequential-host | sequential-pair | rolling,
+                                   # written when the run's tests end
     scripts/
       run_<host>_<run-id>.sh       # generated per-host run scripts (not rolling)
     logs/
       orchestrator.log             # everything the orchestrator did this run
       run_<host>.log               # stdout/stderr of each host's run-tests session
-                                   # (sequential-pair: that host's last round)
+                                   # (sequential modes: every round the host sent
+                                   #  or received in, each after a line naming it,
+                                   #  "=== <time> <senders> -> <receivers> ===")
       rolling_<host>.log           # rolling mode's per-host session instead
     iperf_test_<src>_to_<dst>_<run-id>.log    # raw iperf2 CSV with header
                                               # (_f<N> per flow with --host-flows > 1,

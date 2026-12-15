@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [3.2.1] - 2026-12-15
+## [3.6.1] - 2026-12-15
 
 Docs only; the tool is unchanged (shared_tools ticket IO-076).
 
@@ -19,6 +19,412 @@ Docs only; the tool is unchanged (shared_tools ticket IO-076).
   pull request template carries the line that agrees; README has a
   *Contributing* section (on the docs site's *Development* page). The sdist
   ships `CLA.md` and `CONTRIBUTING.md` beside `LICENSE` and the README.
+
+## [3.6.0] - 2026-12-15
+
+A run's daemons, interrupts, report and exit status, fixed (shared_tools
+tickets IO-024, IO-041, IO-042, IO-045, IO-046 and IO-077, found while
+writing the book on iperf-orchestrator). **These change what worked
+before**, as a major version would; they come as 3.6.0 because 3.0.0, the
+first major version of this series, has not been published: `run` and
+`all` exit 1 when a step failed on any host, where `--keep-going` (and,
+for a host's part of the round or a step of the analysis, even without
+it) let them exit 0; and `process` and `summarize` exit 1 when one of
+their steps failed. Also: `run` and `all` stop the daemons when they stop
+at a failed step, Ctrl-C protects `start` from its first step, the round
+opens its ssh sessions at most `--ssh-jobs` at a time, and `run-tests`
+runs the run `create-scripts` staged.
+
+### Changed
+
+- **`run` and `all` exit 1 when a step failed, and their last line names
+  each step and its hosts** (IO-045). With `--keep-going` they went on
+  past a failed step and exited 0, so a script or CI job could not tell a
+  clean run from one that lost hosts. They still go on, but exit 1 at the
+  end, after the report, and the last line says what failed, e.g.
+  `WARN: run: 2 step(s) failed: start-servers (node06); cleanup (node06)`.
+  Without `--keep-going`, a failed stop-servers or cleanup no longer
+  stops the run before its report (it prints the pivot and summary, then
+  exits 1), and a failed step of the analysis, which the run passed over,
+  now counts. Up to the round, a failed step still stops the run, as
+  before.
+  Exit 0 now means every step succeeded on every host. What exited 0 and
+  now exits 1:
+  - `run --keep-going` / `all --keep-going` when start-servers,
+    distribute-scripts, a host's part of the round, collect-results,
+    stop-servers or cleanup failed on a host, or doctor failed;
+  - `run` / `all` without `--keep-going` when a host's part of the round
+    ended in an error, collect-results failed on a host, or parse-csv,
+    parse-cpu, make-pivot or make-heatmap failed (`run` exited with
+    results-summary's status, `all` with 0).
+  `run-tests`' own exit status is unchanged. `--help-advanced` and
+  README ("Exit status", `--keep-going`) say so.
+- **`process` and `summarize` exit 1 when one of their steps failed**
+  (IO-077). `process` ran collect-results, parse-csv, parse-cpu,
+  make-pivot and make-heatmap without looking at their statuses, and
+  ended on a test that is true without `--overlay`, so it exited 0 when a
+  host was never collected from or make-heatmap failed for want of numpy
+  (with `--overlay`, it took export-overlay's status). `summarize` took
+  results-summary's. Every step still runs whatever an earlier one did;
+  each failure is recorded, and the last line names them
+  (`WARN: process: 1 step(s) failed: make-heatmap`). What exited 0 and
+  now exits 1:
+  - `process` when collect-results failed on a host, or parse-csv,
+    parse-cpu, make-pivot or make-heatmap failed (with `--overlay`: when
+    one of those failed and export-overlay did not);
+  - `summarize` when one of those failed and results-summary did not.
+  A step that cannot go on at all (make-pivot with no CSV) still stops
+  them, as before. README ("Exit status") says so.
+- **`run-tests` runs the run `create-scripts` staged** (IO-046). Without
+  `--run-id` it always started a new run, so `create-scripts`,
+  `distribute-scripts`, `run-tests` made two runs: one with scripts and
+  nothing else, whose scripts stayed on every host until cleaned, and the
+  one that ran. When `latest` names a run with run scripts whose round has
+  not begun, `run-tests` (and `start`, which calls it) now runs that run,
+  logging `Run ID: <id> (staged by create-scripts)`, and still writes and
+  copies its scripts again with its own settings. After a round, or with
+  `--run-id`, it works as before. `--help-advanced` and README say so.
+
+### Fixed
+
+- **`run` and `all` stop the daemons when they stop at a failed step**
+  (IO-024). A step that ended the run with an error (a gate without
+  `--keep-going`, a host the bind check could not resolve, a step of the
+  analysis that could not go on) left the iperf daemons running on every
+  host until someone ran `stop`. From start-servers until stop-servers has
+  run, such an exit now stops this run and its daemons first, and keeps
+  its exit status; the files on the hosts stay.
+  `--single-server` with another mode, or naming a host not in the list,
+  is refused by `run`, `all` and `start` before any host is contacted
+  (it was found after the daemons were up). `start` still leaves its
+  daemons running when it stops, and now says so in its error.
+- **Ctrl-C protects `start` from its first step, and a second Ctrl-C does
+  not cut the stop short** (IO-041). `start` installed its handler only
+  when the round began, so a Ctrl-C or SIGTERM while it was starting the
+  daemons ended it (143) with the ones already up left running; it now
+  stops them and exits 130. Once the stop has begun, a second Ctrl-C or
+  SIGTERM no longer kills it halfway: it says the stop is still going
+  (and that `kill -9` ends it at once, leaving the rest running) and
+  finishes it. README says so.
+- **The round opens its ssh sessions at most `--ssh-jobs` at a time**
+  (IO-042). A `parallel` round, an all-to-one round (`--single-server`)
+  and `rolling` mode opened a session to every host at the same moment,
+  whatever `--ssh-jobs` said, so a jump host's sshd refused the logins
+  beyond its `MaxStartups` and those hosts lost their tests. A session now
+  opens only while fewer than `--ssh-jobs` are still logging in (each
+  first prints `iperf-orchestrator: session open`, which starts its
+  `logs/run_<host>.log`); all stay open together during the round. The
+  hosts still start together at the scheduled moment when `--start-delay`
+  covers the opening; when it did not, the round warns, naming
+  `--start-delay`. The sessions that start the receiving hosts' sampling
+  in the sequential modes go through the same limit, and a host whose part
+  of the round failed is named rightly when the receivers' sessions are in
+  the round too. The help, the settings table, the `--ssh-jobs` section
+  and "How it works" say so.
+
+## [3.5.0] - 2026-12-15
+
+The run script in the sequential and rolling modes, and `status`, fixed
+(shared_tools tickets IO-054, IO-055, IO-061, IO-073, IO-074 and IO-078,
+found while writing the book on iperf-orchestrator): the sequential modes
+keep every round's CPU samples and run log and sample the receiving hosts
+too, `status` reads right for `sequential-pair`, `--single-server` and
+`rolling`, a rolling run starts no probe after `--total-time`, and a run
+started in the same second as another gets a directory of its own.
+
+### Added
+
+- **The sequential modes sample the receiving hosts' CPU** (IO-055). A
+  host's CPU was sampled only while its own run script ran, and in
+  `sequential-host` and `sequential-pair` only the round's sender runs it,
+  so no host was sampled while it received: a receive-side fault (every
+  receive interrupt on one core) never showed in these runs' CPU table,
+  and a `--single-server` target had no CPU log at all. Each host that
+  only receives in a round (the target, or each host the sender sends to)
+  now runs its run script as `<script> <start> '' receive`: it starts no
+  client, leaves the status file to its own rounds, and samples its CPU
+  for the same `DURATION + 4` seconds as the sender. That is one more ssh
+  session per receiver in each round; no round takes longer. README's CPU
+  sampling section has a table of which hosts are sampled, and when, in
+  each mode.
+
+### Fixed
+
+- **Every `sequential-pair` round's CPU samples and run log are kept**
+  (IO-054). A host's run script runs once per round, and each round
+  replaced its `cpu_<host>_<run-id>.log` and its `logs/run_<host>.log`, so
+  `cpu_summary.csv` described its last test only and a `[FAIL]` line from
+  an earlier round was lost. Each round now adds its samples to the CPU
+  log, and its session to the run log under a line naming the round
+  (`=== <time> <senders> -> <receivers> ===`); `distribute-scripts` removes
+  the run's CPU logs by name, so a re-run of a run id starts afresh.
+  `parse-cpu` reads every mpstat run in a log (it stopped at the first
+  `Average:`), and the `/proc/stat` fallback takes deltas within each
+  sampling run, never across the gap between two.
+- **`status` reads `sequential-pair` and `--single-server` runs right**
+  (IO-074). It read every run as `parallel`, so a `sequential-pair` host
+  read `DONE 1/2 tests` between its rounds, a `--single-server` sender
+  `DONE 1/2 tests` after its one test, and the target `NOT-STARTED`
+  throughout. `run-tests` now records the run's mode (and target) in
+  `.run_start` in the run directory as it starts; a `sequential-pair`
+  host between its rounds shows `WAITING n/N tests (between its rounds)`,
+  a sender owes `--host-flows` tests, and the target shows `TARGET
+  receiving from K host(s)` (`received` once the run has ended). A run
+  with no `.run_start` (an earlier version's) is read as `parallel`, as
+  before.
+- **`status` shows a finished `rolling` run as `DONE`** (IO-061). The
+  rolling loop wrote no status file, so each host read `RUNNING n tests
+  so far` until its work directory was removed, long after the run. The
+  loop now writes `START` and `DONE` lines as the run scripts do, and a
+  rolling host shows `RUNNING n tests so far`, then `DONE n tests`, with
+  no `/N`.
+- **A `rolling` host starts no probe after `--total-time`** (IO-073). The
+  loop looked at the clock before waiting for a free slot, not after, so
+  each host could start one more probe after the window had closed, and
+  the CPU sampler, which ran for exactly `--total-time`, missed the
+  probes at the end. The loop now looks again after the wait, a run lasts
+  at most `--total-time` plus the probes in flight at its end, and each
+  host's sampler runs until its last probe has finished. The start line
+  no longer calls the hosts' loops "probes". A short rolling run starts
+  fewer probes than before.
+- **Two runs started in the same second get a directory each** (IO-078).
+  A write-side command with no `--run-id` named its run after the clock,
+  to the second, and made the directory with `mkdir -p`, so a second
+  command in the same second (or straight after one that failed part
+  way) wrote into the first's run and `latest` pointed at the mix. The
+  run now takes the first free name of `<timestamp>`, `<timestamp>_2`,
+  `_3`, ..., claimed atomically, so two commands started together cannot
+  both have one. An explicit `--run-id` or `IPERF_RUN_ID` names its run as
+  before. A `--dry-run` claims no name: it still creates nothing under the
+  results directory (3.1.0).
+
+### Tests
+
+- `tests/test_parse_cpu.sh` (IO-054): a log holding two mpstat runs, and
+  two `/proc/stat` runs, is read whole, never taking a delta across the gap;
+  `tests/test_run_tests_modes.sh` keeps every `sequential-pair` round's
+  run-log lines, and `tests/test_distribute_scripts.sh` checks this run's
+  CPU logs are removed by name.
+- Two sandbox tests (IO-055): a receive-only host's CPU is sampled in the
+  sequential modes and in `--single-server`; the dispatch counts in
+  `tests/test_run_tests_modes.sh` count senders and receivers apart.
+- `tests/test_status_progress_and_hints.sh` (IO-074, IO-061): `WAITING`
+  between a `sequential-pair` host's rounds, the `--single-server` target's
+  `TARGET` line and its senders' expected counts, and a rolling host's
+  `RUNNING n tests so far` then `DONE n tests`.
+- Two sandbox tests (IO-073): no probe starts after `--total-time`, one
+  probe log per host in the ticket's case, and the sampler runs until the
+  last probe has finished.
+- `tests/test_path_flags.sh` (IO-078): two runs in the same second (a
+  stand-in `date`) get `<ts>` and `<ts>_2`, with `latest` and `status`
+  naming the second; four `create-scripts` started at once get a directory
+  each; an existing explicit run id is used as is; and a `--dry-run` with no
+  run id creates nothing under the results directory.
+- Two IO-001 mutation records in `tests/test_adversarial_mutations.sh`
+  follow the lines they cover.
+
+## [3.4.0] - 2026-12-15
+
+`--bind` and `--server-bind`, fixed (shared_tools tickets IO-033, IO-039
+and IO-040, found while writing the book on iperf-orchestrator):
+`--server-bind any` keeps the daemons on every address while `--bind`
+binds the clients, clients dial the address a peer's daemon listens on
+when `--server-bind` has a pattern of its own, and `gen` writes
+`server_bind=` only as it was given.
+
+### Added
+
+- **`--server-bind any` keeps the daemons on every address while `--bind`
+  binds the clients** (IO-033). With `--bind` set and `--server-bind` not
+  given, the daemons follow `--bind` and listen only on the data-plane
+  address. The script's comment said `--server-bind=''` opts out, but an
+  empty value is exactly what gets filled in, `IPERF_SERVER_BIND=` the
+  same, a flag cannot be given an empty value and the plan reader skips an
+  empty key, so there was no way to do it. `--server-bind any`,
+  `IPERF_SERVER_BIND=any` and `server_bind=any` in the plan now start each
+  daemon as `iperf -p PORT -s`, with no `-B`, and the clients still bind
+  and dial as `--bind` says. `any` is never matched as a pattern (match an
+  interface whose name holds it with `'an[y]'`). Without it, `--server-bind`
+  follows `--bind` as before. README, `--help-advanced` and the script's
+  comment say so.
+
+### Fixed
+
+- **With `--server-bind` given a pattern of its own, the clients dial the
+  address the peer's daemon listens on** (IO-039). Each daemon listened on
+  the address its host's `--server-bind` pattern found, but every client
+  dialled the address the `--bind` pattern found on the peer, so with two
+  patterns every connection was refused, every row of `iperf_results.csv`
+  was `NO_SUMMARY` and the run exited 1. The up-front resolution, before
+  `create-scripts` and before `rolling`, now gives each client the peer's
+  `--server-bind` address to dial, while the source is still bound with
+  `--bind`; `conn_ip=` in each test log records it. When the two patterns
+  differ, both are checked on every host, and one that matches nothing
+  stops the run before any test, naming the hosts and the flag. With
+  `--server-bind` following `--bind`, or `any`, nothing changes.
+  `--server-bind` alone, without `--bind`, now has the clients dial that
+  address too (they dialled the login address, which worked only when the
+  two were the same). README and `--help-advanced` say what is dialled.
+- **`gen` writes `server_bind=` only as it was given** (IO-040).
+  `--server-bind` follows `--bind` when not given, and that copy was made
+  before `gen` wrote the plan, so `gen --bind ens2f1` wrote
+  `server_bind=ens2f1` as if it had been asked for; a later `--bind`, or
+  `bind=` edited in the plan, then moved the clients and left the daemons
+  on the old pattern. `gen` now writes `--server-bind` as the flag, the
+  variable or the plan gave it, and leaves `server_bind=` empty when it
+  only followed `--bind`. A plan an earlier `gen --bind` wrote keeps its
+  `server_bind=` when `gen` runs again; README says to empty it by hand to
+  have the daemons follow `bind=` again.
+
+### Tests
+
+- `tests/test_own_daemons.sh` (IO-033, on the sandbox ssh): with
+  `--bind eth0 --server-bind any`, `check-servers` shows each daemon as
+  `iperf -p 5001 -s` and the clients still bind and dial the eth0
+  addresses; with `--bind eth0` alone the daemons have `-B` and their eth0
+  address; `server_bind=any` in a plan and `IPERF_SERVER_BIND=any` give
+  the same (both tests fail on 2.14.0).
+- `tests/test_own_daemons.sh` (IO-039): with `--bind mlx5 --server-bind
+  eth0`, each run script's `TARGET_CONN_IPS`, the clients' `iperf -c`
+  (parallel and rolling), and the test log's `conn_ip=` are the peer's
+  eth0 address, the source is bound to the host's own mlx5_0 address, and
+  the pivot's "Source bindings" shows it (fails on 2.14.0); with a host that
+  has no eth0, `run-tests parallel`, `run-tests rolling` and
+  `run --keep-going` stop before any test naming `--server-bind 'eth0'` and
+  the host (fails on 2.14.0), `run` stops at that host's `start-servers`,
+  and an unmatched `--bind` stops `run-tests` the same way. The sandbox's
+  `ip` stand-in (`tests/test_helper.bash`) now gives eth0, bond0 and
+  mlx5_0 addresses of their own.
+- `tests/test_plan_and_verbs.sh` (IO-040): `gen --bind eth1` writes
+  `# bind=eth1 server_bind=`, and with that plan `--bind eth2` (or `bind=`
+  edited to eth3) shows `IPERF_SERVER_BIND=eth2` (eth3) (fails on 2.14.0);
+  `gen --bind eth1 --server-bind` eth0, eth1 or any writes it as given;
+  `gen` over a plan with `server_bind=eth1` keeps it.
+- 4 new records in `tests/test_own_daemons_mutations.sh`; the record for
+  `test_server_bind_quote_reaches_host_literally` in
+  `tests/test_adversarial_mutations.sh` moves with the line it reverts.
+
+## [3.3.0] - 2026-12-15
+
+Command-line handling and the values checked at startup, fixed (shared_tools
+tickets IO-023, IO-031, IO-032, IO-034, IO-035, IO-037, IO-038 and IO-066,
+found while writing the book on iperf-orchestrator). **These change what
+worked before**, as a major version would; they come as 3.3.0 because
+3.0.0, the first major version of this series, has not been published:
+commands now refuse what 2.13.2 accepted and ran. A word a command does
+not take (`stop-servers node03` stopped every daemon) and a second mode to
+`run-tests` exit 1; a server list that names a host twice, which only
+warned, exits 1; a bad `mode=` exits 1 in `gen`, which wrote it into the
+plan; a `--test-timeout` not longer than the duration exits 2, where the
+run exited 0; and a bad `--overlay-*` value exits 2 at startup in any
+command (`export-overlay` exited 1). Also: `--help`, `--help-advanced` and
+`--version` work after a command, `help`, `help-advanced` and `version` run
+whatever the settings hold, and the `run` and `all` banner names
+`--keep-going` only when it was given.
+
+### Changed
+
+- **A command refuses arguments it does not take** (IO-035). The commands
+  that take none (`stop`, `stop-servers`, `check-iperf`, `make-pivot`,
+  `doctor`, `export-overlay` and the rest) dropped any word after them
+  unseen and did the whole job: `stop-servers node03` stopped the daemon on
+  every host. They now stop with exit status 1 before contacting a host or
+  writing a file: `stop-servers: unknown argument: node03 (stop-servers
+  takes no arguments)`. `run-tests` takes one mode at most, so
+  `run-tests parallel rolling` and `run-tests parallel --for 60` are
+  refused too; `run-tests parallel --keep-going` works as before. `help`,
+  `help-advanced` and `version` still run whatever follows them.
+- **A run mode that is none of the four is refused before any host is
+  contacted, naming where it came from** (IO-023). A `mode=paralel` in the
+  plan (or `IPERF_MODE`) was copied by `gen` into the plan it wrote,
+  refused by `run` and `all` as `cmd_all: unknown argument`, and reached
+  by `start` only after every daemon was up. `gen`, `start`, `run`, `all`
+  and `run-tests` now stop with exit status 1 before contacting a host:
+  `start: unknown mode 'paralel' from IPERF_MODE / mode= in the plan
+  ./iperf_plan.conf (expected parallel, sequential-host, sequential-pair or
+  rolling)`. A mode on the command line still wins, so `gen parallel`
+  writes the plan repaired. A stray word after `run` or `all` names the
+  command (`all: unknown argument: foo`), not `cmd_all`.
+- **A `--test-timeout` that is not longer than the duration is refused**
+  (IO-066). iperf2 prints a test's summary only when its `-t` window ends,
+  so `--duration 10 --test-timeout 5` killed every test before it reported:
+  every direction came back `NO_SUMMARY` and the run exited 0. It now stops
+  before anything runs with exit status 2, naming both settings. `run`
+  checks it against the duration `--for N` gives it (outside `rolling`).
+  `0` (no limit) and an unset timeout (duration + 30) work as before.
+- **The `--overlay-*` values are checked when any command starts** (IO-037).
+  `export-overlay` checked the format, run label and map itself, after it
+  had logged where it was writing, which in a `run` or `all` is after every
+  test; `--overlay-window` was not checked at all (a Python traceback). Now
+  `--overlay-window` (a whole number, 0 or more), `--overlay-line-rate` (1
+  or more), `--overlay-format` (`tsv` or `ndjson`) and `--overlay-run` (no
+  whitespace or `"`) are refused with the other settings, exit status 2,
+  before any host is contacted, and so is a `--overlay-map` naming no file
+  when an overlay was asked for (`export-overlay`, `--overlay`,
+  `IPERF_OVERLAY=1`). `export-overlay` with a bad format or run label now
+  exits 2, not 1.
+- **A server list that names a host twice, or two entries that would share
+  file names, is refused** (IO-038). A host listed twice was only warned
+  about, and the run then failed in `create-scripts`; `node:1` and `node_1`
+  (both `run_node_1_<run-id>.sh`) wrote over each other's scripts and logs
+  unnoticed. Every command that contacts hosts, and `gen`, now stops with
+  exit status 1 before contacting one, naming each such entry: `the same
+  entry more than once: 'host-a' (2 times)`, `entries that would share
+  file names: 'node:1', 'node_1' (both 'node_1' in file names)`.
+
+### Fixed
+
+- **`--help`, `--help-advanced` and `--version` work after a command**
+  (IO-031). They were handed to the command: `stop --help` stopped every
+  daemon, `start-servers --version` started them, and `run --help` was
+  refused as an unknown argument. Before a `--` they now print the help or
+  the version, contact no host and exit 0, wherever they are on the line.
+  After a `--` they are still the command's own arguments.
+- **`help`, `help-advanced` and `version` run whatever the settings hold**
+  (IO-034). A number out of range (`--port 70000`, `streams=four` in the
+  plan in the current directory) or a `--plan` naming no file stopped them,
+  so the help could not be read to fix it, and `IPERF_VERBOSITY=x` printed
+  `integer expression expected`. They now run and exit 0; `help-advanced`
+  shows the settings as they stand, with a `WARN` line for one every other
+  command would refuse and `(not found ...)` beside a missing plan. Every
+  other command still refuses them as before (exit 2; a missing named plan
+  exit 1).
+- **The `run` and `all` banner names `--keep-going` only when it was
+  given** (IO-032). `=== Running full pipeline (run-tests mode: parallel,
+  --keep-going)  ===` was printed, and kept in the run's
+  `orchestrator.log`, on every run, given or not.
+
+### Tests
+
+- `tests/test_help_and_dispatch.sh`: the help flags after a command (`stop
+  --help` stops nothing, `start-servers --version` starts nothing, `run
+  --help`, `check-servers --help-advanced`; `cleanup -- --help` is still
+  the command's), help and version with a bad number, a bad plan value and
+  a missing plan, and the commands that take no arguments refusing one
+  (IO-031, IO-034, IO-035).
+- `tests/test_plan_and_verbs.sh`: a plan with `mode=paralel` stops
+  `start` before any daemon, and `run`, `all`, `run-tests` and `gen`
+  refuse it naming `mode=`; `gen parallel` repairs it (IO-023).
+- `tests/test_cmd_all.sh`: the banner with and without `--keep-going`
+  (IO-032).
+- `tests/test_value_checks.sh` and its mutations: the overlay values are
+  refused at startup and a run with one contacts no host (8 new mutations,
+  and one for the values still accepted) (IO-037).
+  `tests/test_export_overlay.sh` expects exit 2 for a bad format and run
+  label, and checks a window and line rate still work.
+- `tests/test_create_scripts.sh`: a `--test-timeout` equal to or shorter
+  than the duration is refused (also against `run --for`), `0` and a longer
+  one are accepted (IO-066).
+- `tests/test_audit_fixes.sh`: a host listed twice and two entries sharing
+  file names are refused before any host is contacted (IO-038).
+- The tests that probed the number checks through `help` or
+  `help-advanced` (`test_audit_fixes.sh`, `test_extreme_values.sh`,
+  `test_flag_parsing.sh`, `test_helper_functions.sh`,
+  `test_misc_edge_cases.sh`, `test_env_vars.sh`) now probe them through
+  `hints`, which still refuses them. `test_plan_announce_mutations.sh`
+  follows the announcement's verbosity test, which now discards the
+  error of a non-number, and `test_run_tests_modes.sh` the new message for
+  an unknown word after `run-tests`.
 
 ## [3.2.0] - 2026-12-15
 

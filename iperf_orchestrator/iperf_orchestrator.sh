@@ -50,7 +50,7 @@ PROG="${IPERF_ORCH_PROG:-$0}"
 
 # Reported by --version / the version subcommand. Keep in sync with the
 # version in pyproject.toml and iperf_orchestrator/__init__.py.
-ORCH_VERSION="3.2.1"
+ORCH_VERSION="3.6.1"
 # Copyright holder and license, mirroring the file header, LICENSE, and
 # pyproject.toml. --version prints these in the conventional GNU layout:
 # program + version on line 1 (so scripts can still parse it), then the
@@ -362,7 +362,8 @@ IPERF_BIND="${IPERF_BIND:-}"             # -B value. Treated as a substring sear
 IPERF_SERVER_BIND="${IPERF_SERVER_BIND:-}" # Same pattern as IPERF_BIND, but for the
                                          # daemon side: passes -B <ip> to iperf -s
                                          # so the server only accepts on that iface.
-                                         # Defaults to IPERF_BIND when unset.
+                                         # Defaults to IPERF_BIND when unset; 'any'
+                                         # starts the daemons without -B.
 IPERF_STREAMS="${IPERF_STREAMS:-1}"      # parallel streams per test
 # --ssh-jobs default: derived from $(nproc) so a 64-core orchestrator host
 # can fan out further than a 4-core laptop. Capped at 32 to avoid
@@ -456,6 +457,18 @@ _flag_need() { [ -n "${2:-}" ] || _flag_die "flag $1 requires a value"; }
 
 _PARSED=()
 _saw_subcommand=0
+# -h/--help, --help-advanced and --version: before the command each is the
+# command, as always. After it, the request is kept here and the dispatcher
+# runs it instead of the command (IO-031), so `stop --help` prints the help
+# and stops nothing. The first one given wins.
+_HELP_REQ=""
+_help_asked() {
+    if [ "$_saw_subcommand" = "1" ]; then
+        [ -n "$_HELP_REQ" ] || _HELP_REQ="$1"
+    else
+        _PARSED+=("$1")
+    fi
+}
 while [ $# -gt 0 ]; do
     case "$1" in
         --port)          _flag_need "$1" "${2:-}"; IPERF_PORT="$2"; shift 2 ;;
@@ -535,9 +548,9 @@ while [ $# -gt 0 ]; do
         --verbose|-v)      IPERF_VERBOSITY=2; shift ;;
         --quiet|-q)        IPERF_VERBOSITY=0; shift ;;
         --)              shift; _PARSED+=("$@"); break ;;
-        -h|--help)       _PARSED+=("help"); shift ;;
-        --help-advanced) _PARSED+=("help-advanced"); shift ;;
-        --version)       _PARSED+=("version"); shift ;;
+        -h|--help)       _help_asked help; shift ;;
+        --help-advanced) _help_asked help-advanced; shift ;;
+        --version)       _help_asked version; shift ;;
         # Unknown flags before any subcommand are treated as typos and
         # rejected at the top level. Once a subcommand has been seen,
         # unknown flags get forwarded so subcommand-specific flags
@@ -566,24 +579,41 @@ _validate_uint() {
     esac
     [ "$val" -ge "$min" ] || _flag_die "$name must be >= $min (got $val)"
 }
-# A number from the plan is refused naming the plan's key and file too.
-_validate_uint "IPERF_SSH_JOBS / --ssh-jobs$(_plan_src IPERF_SSH_JOBS ssh_jobs)"           "$IPERF_SSH_JOBS"     1
-_validate_uint "IPERF_PORT / --port$(_plan_src IPERF_PORT port)"           "$IPERF_PORT"     1
-_validate_uint "IPERF_DURATION / --duration$(_plan_src IPERF_DURATION duration)"   "$IPERF_DURATION" 1
-_validate_uint "IPERF_STREAMS / --streams$(_plan_src IPERF_STREAMS streams)"   "$IPERF_STREAMS" 1
-_validate_uint "START_DELAY / --start-delay$(_plan_src START_DELAY start_delay)"   "$START_DELAY"    0
-_validate_uint "IPERF_TOTAL_TIME / --total-time$(_plan_src IPERF_TOTAL_TIME total_time)" "$IPERF_TOTAL_TIME" 1
-# Empty stays empty (auto: duration + 30); 0 explicitly disables the cap.
-[ -z "$IPERF_TEST_TIMEOUT" ] || _validate_uint "IPERF_TEST_TIMEOUT / --test-timeout" "$IPERF_TEST_TIMEOUT" 0
-_validate_uint "IPERF_HOST_FLOWS / --host-flows$(_plan_src IPERF_HOST_FLOWS host_flows)"           "$IPERF_HOST_FLOWS"      1
-_validate_uint "IPERF_VERBOSITY"               "$IPERF_VERBOSITY" 0
-[ "$IPERF_VERBOSITY" -le 2 ] || _flag_die "IPERF_VERBOSITY must be 0, 1, or 2 (got $IPERF_VERBOSITY)"
-# Sanity-warn (don't die) on suspicious --ssh-jobs values. Past ~256 you're
-# likely about to OOM the orchestrator host or saturate its FD table.
-if [ "$IPERF_SSH_JOBS" -gt 256 ]; then
-    echo "iperf-orchestrator: WARN: --ssh-jobs=$IPERF_SSH_JOBS is unusually high; ssh fan-out may exhaust file descriptors" >&2
-fi
-[ "$IPERF_PORT" -le 65535 ] || _flag_die "IPERF_PORT / --port$(_plan_src IPERF_PORT port) must be <= 65535 (got $IPERF_PORT)"
+# The number checks run from the dispatcher once the command is known
+# (IO-034): help, help-advanced, version and the bare banner run whatever is
+# set, as the other value checks below already let them. A number from the
+# plan is refused naming the plan's key and file too.
+_validate_numbers() {
+    _validate_uint "IPERF_SSH_JOBS / --ssh-jobs$(_plan_src IPERF_SSH_JOBS ssh_jobs)"           "$IPERF_SSH_JOBS"     1
+    _validate_uint "IPERF_PORT / --port$(_plan_src IPERF_PORT port)"           "$IPERF_PORT"     1
+    _validate_uint "IPERF_DURATION / --duration$(_plan_src IPERF_DURATION duration)"   "$IPERF_DURATION" 1
+    _validate_uint "IPERF_STREAMS / --streams$(_plan_src IPERF_STREAMS streams)"   "$IPERF_STREAMS" 1
+    _validate_uint "START_DELAY / --start-delay$(_plan_src START_DELAY start_delay)"   "$START_DELAY"    0
+    _validate_uint "IPERF_TOTAL_TIME / --total-time$(_plan_src IPERF_TOTAL_TIME total_time)" "$IPERF_TOTAL_TIME" 1
+    # Empty stays empty (auto: duration + 30); 0 explicitly disables the cap.
+    [ -z "$IPERF_TEST_TIMEOUT" ] || _validate_uint "IPERF_TEST_TIMEOUT / --test-timeout" "$IPERF_TEST_TIMEOUT" 0
+    _validate_uint "IPERF_HOST_FLOWS / --host-flows$(_plan_src IPERF_HOST_FLOWS host_flows)"           "$IPERF_HOST_FLOWS"      1
+    _validate_uint "IPERF_VERBOSITY"               "$IPERF_VERBOSITY" 0
+    [ "$IPERF_VERBOSITY" -le 2 ] || _flag_die "IPERF_VERBOSITY must be 0, 1, or 2 (got $IPERF_VERBOSITY)"
+    # Sanity-warn (don't die) on suspicious --ssh-jobs values. Past ~256 you're
+    # likely about to OOM the orchestrator host or saturate its FD table.
+    if [ "$IPERF_SSH_JOBS" -gt 256 ]; then
+        echo "iperf-orchestrator: WARN: --ssh-jobs=$IPERF_SSH_JOBS is unusually high; ssh fan-out may exhaust file descriptors" >&2
+    fi
+    [ "$IPERF_PORT" -le 65535 ] || _flag_die "IPERF_PORT / --port$(_plan_src IPERF_PORT port) must be <= 65535 (got $IPERF_PORT)"
+}
+
+# _check_test_timeout [DURATION_NAMES]: iperf2 prints a test's summary only
+# when its -t window ends, so a per-test limit that is not longer than the
+# duration kills every client before it reports: every direction comes back
+# NO_SUMMARY and the run still exits 0 (IO-066). 0 (no limit) and an unset
+# limit (duration + 30) are fine. After _validate_numbers; run calls it
+# itself, once --for has set the duration the run will use.
+_check_test_timeout() {
+    [ -n "$IPERF_TEST_TIMEOUT" ] && [ "$IPERF_TEST_TIMEOUT" -ne 0 ] || return 0
+    [ "$IPERF_TEST_TIMEOUT" -gt "$IPERF_DURATION" ] && return 0
+    _flag_die "IPERF_TEST_TIMEOUT / --test-timeout ($IPERF_TEST_TIMEOUT) must be longer than ${1:-IPERF_DURATION / --duration} ($IPERF_DURATION), or 0 for no limit: iperf2 prints a test's summary only when its -t ends, so this limit would kill every test before it reports. Nothing was run and no host was contacted."
+}
 
 #------------------------------------------------------------------------------
 # Values that can never be valid (shared_tools IO-002)
@@ -698,15 +728,60 @@ _validate_values() {
     return 0
 }
 
+# _validate_overlay CMD: the --overlay-* values, checked with the others at
+# startup (IO-037), with exit 2 and before any host is contacted. Until then
+# export-overlay checked them itself, some after logging where it was
+# writing and --overlay-window not at all (a Python traceback), and in a run
+# that was the end of the round: the error came after every test had run.
+_validate_overlay() {
+    local LC_ALL=C run
+    [ -z "$IPERF_OVERLAY_WINDOW" ] \
+        || _validate_uint "IPERF_OVERLAY_WINDOW / --overlay-window" "$IPERF_OVERLAY_WINDOW" 0
+    [ -z "$IPERF_OVERLAY_LINE_RATE" ] \
+        || _validate_uint "IPERF_OVERLAY_LINE_RATE / --overlay-line-rate" "$IPERF_OVERLAY_LINE_RATE" 1
+    # Empty: the format follows --overlay-out's extension, always one of these.
+    case "$IPERF_OVERLAY_FORMAT" in
+        ''|tsv|ndjson) ;;
+        *) _value_refused "--overlay-format / IPERF_OVERLAY_FORMAT" "$IPERF_OVERLAY_FORMAT" \
+               "expected 'tsv' or 'ndjson'" ;;
+    esac
+    # The run= label goes onto every sample line, so what the export refuses
+    # is refused here: whitespace or '"' once the ends are trimmed.
+    run="${IPERF_OVERLAY_RUN#"${IPERF_OVERLAY_RUN%%[![:space:]]*}"}"
+    run="${run%"${run##*[![:space:]]}"}"
+    case "$run" in
+        *[[:blank:]$'\r\n'\"]*)
+            _value_refused "--overlay-run / IPERF_OVERLAY_RUN" "$IPERF_OVERLAY_RUN" \
+                "the label is written onto every sample line, so it can hold no whitespace or '\"'" ;;
+    esac
+    # A map naming no file, when an overlay was asked for.
+    if [ -n "$IPERF_OVERLAY_MAP" ] && [ ! -f "$IPERF_OVERLAY_MAP" ] \
+       && { [ "$IPERF_OVERLAY" = "1" ] || [ "${1:-}" = "export-overlay" ]; }; then
+        _flag_die "--overlay-map / IPERF_OVERLAY_MAP: no such file: $(_shown "$IPERF_OVERLAY_MAP"). Nothing was run and no host was contacted."
+    fi
+    return 0
+}
+
 # Split-NIC fleets: if --bind is set but --server-bind is not, mirror
 # --bind to the server side so the daemon only accepts on the data-plane
 # NIC. Otherwise a misrouted client connection would land on a daemon
 # happily listening on 0.0.0.0 and we'd quietly measure the wrong NIC.
-# Users who explicitly want a 0.0.0.0 listener with a bound client can
-# still set --server-bind='' to opt out.
+# An empty --server-bind is one not given, so it follows --bind too. To
+# keep the daemons on every address while the clients bind, give
+# --server-bind the word 'any' (IPERF_SERVER_BIND=any, server_bind=any in
+# the plan): the daemons then start without -B, and the clients bind and
+# dial as --bind says (shared_tools IO-033). 'any' is never matched as a
+# pattern. _SERVER_BIND_GIVEN is --server-bind as given, before the copy.
+_SERVER_BIND_GIVEN="$IPERF_SERVER_BIND"
 if [ -n "$IPERF_BIND" ] && [ -z "$IPERF_SERVER_BIND" ]; then
     IPERF_SERVER_BIND="$IPERF_BIND"
 fi
+
+# _server_bind_pattern: the pattern the daemons bind with, --server-bind's
+# (the --bind pattern when it follows), or nothing for 'any'.
+_server_bind_pattern() {
+    [ "$_SERVER_BIND_GIVEN" = any ] || printf '%s' "$IPERF_SERVER_BIND"
+}
 
 # Build the optional iperf2 client-arg string (-b/-l/-w/-M/-N) once at
 # startup. Empty if no perf knobs were set; otherwise something like
@@ -972,7 +1047,24 @@ _default_run_id() { date '+%Y-%m-%d_%H-%M-%S'; }
 
 _ensure_run_id() {
     if [ -z "$RUN_ID" ]; then
-        RUN_ID="$(_default_run_id)"
+        # A run started in the same second as another (or after one that
+        # failed part way) gets a directory of its own: the first free name
+        # of <timestamp>, <timestamp>_2, _3, ..., claimed by a mkdir without
+        # -p, which only one of two commands started together can win
+        # (IO-078). An explicit --run-id addresses that run as before. A dry
+        # run claims nothing under RESULTS_BASE (IO-036).
+        local base n=1
+        base="$(_default_run_id)"
+        RUN_ID="$base"
+        if [ "${IPERF_DRY_RUN:-0}" != "1" ]; then
+            mkdir -p "$RESULTS_BASE" 2>/dev/null || true
+            until mkdir "$RESULTS_BASE/$RUN_ID" 2>/dev/null; do
+                [ -e "$RESULTS_BASE/$RUN_ID" ] || [ -L "$RESULTS_BASE/$RUN_ID" ] \
+                    || die "cannot create the run directory $RESULTS_BASE/$RUN_ID"
+                n=$((n + 1))
+                RUN_ID="${base}_$n"
+            done
+        fi
     fi
     RESULTS_DIR="$RESULTS_BASE/$RUN_ID"
     # A dry run leaves RESULTS_BASE and its latest link alone (IO-036): what
@@ -1198,11 +1290,12 @@ pair_enabled() {
 # script is generated or any host is contacted: it must exist, and every
 # entry must be a host name or address (_host_ok), so a URL, a user@host,
 # two names on one line or a name with a quote in it is refused here
-# rather than failing at ssh (shared_tools IO-002). Duplicates only warn.
+# rather than failing at ssh (shared_tools IO-002). An entry listed twice,
+# or two that would share file names, is refused too (IO-038).
 _validate_server_list() {
     [ -n "$SERVER_LIST_FILE" ] && [ -f "$SERVER_LIST_FILE" ] \
         || die "no server list. Pass --servers <file> or set IPERF_SERVERS"
-    local hosts h bad=() dups
+    local hosts h bad=()
     hosts=$(read_servers)
     if [ "${_IPERF_NO_VALUE_CHECKS:-0}" != 1 ]; then
         while IFS= read -r h; do
@@ -1214,8 +1307,51 @@ _validate_server_list() {
             die "server list $(_cmt "$SERVER_LIST_FILE"): not a host name or address: $list ($_HOST_RULE). No host was contacted."
         fi
     fi
-    dups=$(printf '%s\n' "$hosts" | sort | uniq -d)
-    [ -z "$dups" ] || warn "server list has duplicate hostnames: $(echo $dups)"
+    # The same entry twice, or two entries that differ only where file
+    # names have '_' (_sanitize_host: node:1 and node_1 both get
+    # run_node_1_<run-id>.sh), would write over each other's run scripts and
+    # logs. 2.13.2 warned about the first, and the run failed later in
+    # create-scripts; it missed the second. Both are refused now, naming
+    # every such entry (IO-038).
+    local files key e n same list dup=() clash=() order=()
+    local -A first=() all=()
+    files=$(_sanitize_host "$hosts")
+    while IFS= read -r h && IFS= read -r key <&3; do
+        [ -n "$h" ] || continue
+        if [ -z "${first[$key]+x}" ]; then
+            first[$key]="$h"; all[$key]="$h"
+        else
+            [ "${all[$key]}" = "${first[$key]}" ] && order+=("$key")
+            all[$key]+=$'\n'"$h"
+        fi
+    done <<< "$hosts" 3<<< "$files"
+    for key in ${order[@]+"${order[@]}"}; do
+        n=0 same=1 list=""
+        while IFS= read -r e; do
+            n=$((n + 1))
+            [ "$e" = "${first[$key]}" ] || same=0
+            list+="${list:+, }$(_shown "$e")"
+        done <<< "${all[$key]}"
+        if [ "$same" = 1 ]; then
+            dup+=("$(_shown "${first[$key]}") ($n times)")
+        elif [ "$n" -eq 2 ]; then
+            clash+=("$list (both $(_shown "$key") in file names)")
+        else
+            clash+=("$list (all $(_shown "$key") in file names)")
+        fi
+    done
+    if [ "${#dup[@]}" -gt 0 ] || [ "${#clash[@]}" -gt 0 ]; then
+        local what="" i
+        if [ "${#dup[@]}" -gt 0 ]; then
+            what="the same entry more than once: ${dup[0]}"
+            for ((i = 1; i < ${#dup[@]}; i++)); do what+=", ${dup[$i]}"; done
+        fi
+        if [ "${#clash[@]}" -gt 0 ]; then
+            what+="${what:+; }entries that would share file names: ${clash[0]}"
+            for ((i = 1; i < ${#clash[@]}; i++)); do what+="; ${clash[$i]}"; done
+        fi
+        die "server list $(_cmt "$SERVER_LIST_FILE"): $what. List each host once; file names turn ':', '/', '[', ']', spaces and tabs into '_', so no two entries may differ only there. No host was contacted."
+    fi
 }
 
 #------------------------------------------------------------------------------
@@ -1392,7 +1528,18 @@ parallel_hosts() {
     done
     # Only this fan-out's workers: a bare `wait` would also wait for any
     # other background job of the caller's, such as a test round's ssh.
-    wait "${pids[@]}"
+    # (A worker that `wait -n || wait` above already reaped is "not a
+    # child" here: nothing to wait for, and nothing to say.)
+    wait "${pids[@]}" 2>/dev/null
+    # A signal with a trap ends a wait at once (a second Ctrl-C while the
+    # interrupt handler is stopping the hosts, IO-041): wait again for any
+    # worker still running, so its result is in before it is read.
+    local p
+    for p in "${pids[@]}"; do
+        while kill -0 "$p" 2>/dev/null; do
+            wait "$p" 2>/dev/null; [ $? -eq 127 ] && break    # not ours
+        done
+    done
 
     for ((i=0; i<n; i++)); do
         [ -s "$tmpdir/$i.trace" ] && cat "$tmpdir/$i.trace" >&3
@@ -1418,6 +1565,33 @@ _fleet_failed() {
     return 1
 }
 
+# The steps that failed on the way through a command that runs several
+# (all and run since IO-045, process and summarize since IO-077): each as
+# "step" or "step (host, host)". Such a command goes on past a failed step
+# where it can, prints what it has, and then names them all in its last
+# line and exits 1.
+_STEP_FAILURES=()
+_ROUND_FAILED=()    # hosts whose part of the test round failed (run-tests)
+
+# _step_failed STEP [HOST...]: record STEP as failed, on those hosts.
+_step_failed() {
+    local step="$1" h list=""; shift
+    for h in "$@"; do list+="${list:+, }$(_cmt "$h")"; done
+    _STEP_FAILURES+=("$step${list:+ ($list)}")
+}
+
+# _steps_failed_since N WHO: when steps were recorded from the Nth on,
+# warn one line naming each, as WHO's last word, and return 1.
+_steps_failed_since() {
+    local i list=""
+    for ((i = $1; i < ${#_STEP_FAILURES[@]}; i++)); do
+        list+="${list:+; }${_STEP_FAILURES[$i]}"
+    done
+    [ -n "$list" ] || return 0
+    warn "$2: $(( ${#_STEP_FAILURES[@]} - $1 )) step(s) failed: $list"
+    return 1
+}
+
 #------------------------------------------------------------------------------
 # Peer data-plane IP resolution
 #
@@ -1427,15 +1601,16 @@ _fleet_failed() {
 # daemon is bound to its data-plane IP via --server-bind. The fix is to
 # connect to each peer's data-plane IP directly. We discover them once,
 # up front, by SSHing to every host (via its login IP) and running the
-# same --bind substring against its `ip -o -4 addr show` output.
+# same substring against its `ip -o -4 addr show` output.
 #
-# Sets the global associative array PEER_BIND_IPS keyed by login-IP (as
-# in servers.txt) -> data-plane IPv4. Aborts up front if any host lacks
-# a matching interface so the operator can fix the pattern before we
-# launch a full mesh of broken tests.
+# _resolve_peer_bind_ips PATTERN [FLAG]: sets the global associative array
+# PEER_BIND_IPS keyed by login-IP (as in servers.txt) -> the IPv4 PATTERN
+# finds there. Aborts up front if any host lacks a matching interface so
+# the operator can fix the pattern before we launch a full mesh of broken
+# tests. FLAG (default --bind) is the flag its messages name.
 _resolve_peer_bind_ips() {
     declare -gA PEER_BIND_IPS=()
-    local pattern="$1"
+    local pattern="$1" flag="${2:---bind}"
     [ -z "$pattern" ] && return 0
 
     if [ -z "$SERVER_LIST_FILE" ] || [ ! -f "$SERVER_LIST_FILE" ]; then
@@ -1450,7 +1625,7 @@ _resolve_peer_bind_ips() {
     local n=${#hosts[@]}
     [ "$n" -eq 0 ] && return 0
 
-    log "Resolving peer data-plane IPs for --bind '$pattern' (parallel x$IPERF_SSH_JOBS)..."
+    log "Resolving peer data-plane IPs for $flag '$pattern' (parallel x$IPERF_SSH_JOBS)..."
 
     local tmpdir
     tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/iperf-orch-bind-XXXXXX") || die "mktemp failed"
@@ -1500,10 +1675,27 @@ _resolve_peer_bind_ips() {
 
     # Without 'ip' nothing can match: say so rather than blame the pattern.
     if [ "${#noip[@]}" -gt 0 ]; then
-        die "--bind '$pattern' needs the 'ip' command, which is not on host(s): ${noip[*]}"
+        die "$flag '$pattern' needs the 'ip' command, which is not on host(s): ${noip[*]}"
     fi
     if [ "${#missing[@]}" -gt 0 ]; then
-        die "--bind '$pattern': no interface matched on host(s): ${missing[*]}. Check that the pattern matches a line in 'ip -o -4 addr show' on each host."
+        die "$flag '$pattern': no interface matched on host(s): ${missing[*]}. Check that the pattern matches a line in 'ip -o -4 addr show' on each host."
+    fi
+}
+
+# _resolve_dial_ips: the up-front resolution before a run. PEER_BIND_IPS
+# gets the address each client dials on a peer, which is where the peer's
+# daemon listens (shared_tools IO-039): its --server-bind address when
+# that has a pattern of its own, else its --bind address (the daemons
+# follow --bind, or listen on every address with --server-bind any). The
+# clients bind their source with --bind on every host, so that pattern is
+# checked on every host too: either one matching nothing stops the run.
+_resolve_dial_ips() {
+    local sb; sb=$(_server_bind_pattern)
+    if [ -n "$sb" ] && [ "$sb" != "$IPERF_BIND" ]; then
+        _resolve_peer_bind_ips "$IPERF_BIND"
+        _resolve_peer_bind_ips "$sb" --server-bind
+    else
+        _resolve_peer_bind_ips "$IPERF_BIND"
     fi
 }
 
@@ -1640,7 +1832,8 @@ COMMON FLAGS (all become plan defaults once 'gen' has run):
     --bandwidth, -b RATE       cap each stream's rate (iperf2 -b), e.g. 100m, 1g;
                                lowercase k/m/g decimal, UPPERCASE K/M/G binary
     --streams, -P N            parallel TCP streams within each test
-    --ssh-jobs, -j N           max concurrent SSH/SCP fan-out (default $IPERF_SSH_JOBS)
+    --ssh-jobs, -j N           max concurrent SSH/SCP fan-out, the round's
+                               logins included (default $IPERF_SSH_JOBS)
     --ssh-user, -u USER        SSH login user (default $SSH_USER)
     --output, -o DIR           results directory (default $RESULTS_BASE)
     -h, --help                 show this help
@@ -1694,12 +1887,15 @@ GLOBAL FLAGS (override env vars; both --flag value and --flag=value work):
     --test-timeout SECONDS     hard cap per iperf -c, enforced with coreutils
                                'timeout' on the remote host so a wedged client
                                can't stall the round (default: duration + 30;
-                               0 disables the cap)
+                               0 disables the cap). Must be longer than the
+                               duration, or every test is killed before it
+                               reports
     --single-server HOST       sequential-host mode only: run one all->one
                                round -- every other host tests against HOST at
                                once -- instead of the host-at-a-time sweep
     --streams, -P N            parallel streams within each test (default $IPERF_STREAMS)
-    --ssh-jobs, -j N           max concurrent SSH/SCP fan-out (default $IPERF_SSH_JOBS)
+    --ssh-jobs, -j N           max concurrent SSH/SCP fan-out, the round's
+                               logins included (default $IPERF_SSH_JOBS)
     --total-time SECONDS       rolling mode wall-time (default $IPERF_TOTAL_TIME)
     --host-flows N             concurrent iperf procs per directed edge (parallel)
                                or per-host concurrency cap (rolling). (default $IPERF_HOST_FLOWS)
@@ -1730,7 +1926,16 @@ GLOBAL FLAGS (override env vars; both --flag value and --flag=value work):
                                syntax as --bind. Defaults to the value of
                                --bind so the daemon only accepts on the
                                data-plane NIC; give it a different PATTERN
-                               to put the daemons on another NIC.
+                               to put the daemons on another NIC: the
+                               clients then dial each peer's address for
+                               that PATTERN, where its daemon listens, and
+                               still bind their source with --bind. Both
+                               patterns are checked on every host first.
+                               --server-bind any starts the daemons without
+                               -B, listening on every address, while the
+                               clients still bind as --bind says ('any' is
+                               never matched as a pattern; also
+                               IPERF_SERVER_BIND=any, server_bind=any).
     --dry-run, -n              print SSH/SCP commands without executing them
     --verbose, -v              also trace every ssh/scp invocation (on stderr)
     --quiet, -q                suppress non-WARN/ERROR log lines
@@ -1841,7 +2046,9 @@ EXECUTION:
     distribute-scripts     Copy each host's run script to that host (called by run-tests)
     run-tests [MODE] [--keep-going]
                            Run the tests. Auto-runs create-scripts and
-                           distribute-scripts for parallel/sequential modes. MODE:
+                           distribute-scripts for parallel/sequential modes.
+                           Without --run-id, runs the run create-scripts staged
+                           if its round has not begun; else starts a new run. MODE:
                              parallel         all hosts run simultaneously after a
                                               synchronized start (default)
                              sequential-host  hosts run one at a time. With
@@ -1909,6 +2116,8 @@ CONVENIENCE:
                                Says up front which REMOTE_DIR it will delete,
                                and refuses one cleanup would refuse.
                                --keep-going continues past per-host failures.
+                               Exits 1 if any step failed on any host; its
+                               last line then names each step and its hosts.
     doctor                     Check local prerequisites (ssh tools, Python,
                                numpy, matplotlib) and print install hints.
     status                     Probe hosts (iperf installed? server running?) and
@@ -1960,11 +2169,20 @@ CONFIG (env vars; CLI flags above take precedence, plan values yield):
     PYTHON_BIN=$PYTHON_BIN
 
 FILES:
-    Plan file:    ${PLAN_FILE:-(none; 'gen' writes ./$PLAN_FILE_DEFAULT)}
+    Plan file:    ${PLAN_FILE:-(none; 'gen' writes ./$PLAN_FILE_DEFAULT)}${_PLAN_MISSING:+ (not found: every command but gen, help and version stops on it)}
     Server list:  ${SERVER_LIST_FILE:-(unset)}
     Results base: $RESULTS_BASE
     Latest run:   $RESULTS_BASE/latest -> ...
 EOF
+    # help-advanced shows each setting as it stands, a refused one too, and
+    # says what every other command would refuse at startup (IO-034).
+    local refused
+    if ! refused=$( { _validate_numbers; _check_test_timeout; _validate_values; _validate_overlay; } 2>&1 >/dev/null ); then
+        refused="${refused##*$'\n'}"
+        refused="${refused#iperf-orchestrator: }"
+        refused="${refused% Nothing was run and no host was contacted.}"
+        warn "$refused -- every command but help, help-advanced and version stops on it (exit 2)"
+    fi
 }
 
 #------------------------------------------------------------------------------
@@ -2004,14 +2222,21 @@ _run_log_pred() {
 #------------------------------------------------------------------------------
 # One live-progress line per host for the run named in $_PROGRESS_RUN_ID
 # (mx-style status ticker). Reads the host's own status file -- written by
-# the generated run script -- plus its per-test log count, so it works from
-# a second terminal while run-tests blocks in the first. NOT-STARTED covers
-# hosts the run never reached; the expected total (per-host directed edges
-# x host-flows) only holds for parallel/sequential modes, so it is shown
-# only when a status file exists (rolling mode has none and its log count
-# just grows).
+# the generated run script, or the rolling loop -- plus its per-test log
+# count, so it works from a second terminal while run-tests blocks in the
+# first. NOT-STARTED covers hosts the run never reached; the expected
+# total (per-host directed edges x host-flows) is shown only when a status
+# file exists. The run's mode, read by _status_once from the record
+# run-tests writes as it starts (IO-074), refines the reading: a
+# sequential-pair host's status file ends in DONE after each of its
+# rounds, so it is DONE only once its count is in or the run has ended,
+# and WAITING between rounds; a --single-server sender owes host-flows
+# tests, and the target, which sends none, is shown as the target. A
+# rolling host has no count to reach: RUNNING with its count so far until
+# its loop writes DONE (IO-061).
 _worker_run_progress() {
     local host="$1" run="$_PROGRESS_RUN_ID" expected="${_PROGRESS_EXPECTED:-}"
+    local mode="${_PROGRESS_MODE:-}" over="${_PROGRESS_OVER:-0}"
     # Pair grids give each host its own expected count (see _status_once).
     if [ -n "${_PROGRESS_EXPECTED_MAP[$host]:-}" ]; then
         expected="${_PROGRESS_EXPECTED_MAP[$host]}"
@@ -2038,6 +2263,17 @@ _worker_run_progress() {
         return 0
     fi
     [ "${IPERF_DRY_RUN:-0}" = "1" ] && { _dry_run_row "$host"; return 0; }
+    if [ -n "${_PROGRESS_TARGET:-}" ] && [ "$host" = "$_PROGRESS_TARGET" ]; then
+        case "$out" in
+            *'|'*INTERRUPTED*) printf '%-30s INTERRUPTED (the --single-server target)\n' "$host" ;;
+            *) if [ "$over" = 1 ]; then
+                   printf '%-30s TARGET    received from %s host(s)\n' "$host" "${_PROGRESS_SENDERS:-0}"
+               else
+                   printf '%-30s TARGET    receiving from %s host(s)\n' "$host" "${_PROGRESS_SENDERS:-0}"
+               fi ;;
+        esac
+        return 0
+    fi
     case "$out" in
         NOT-STARTED)
             printf '%-30s NOT-STARTED\n' "$host" ;;
@@ -2047,9 +2283,19 @@ _worker_run_progress() {
             [ -n "$expected" ] && [ -n "$last" ] && total="/$expected"
             case "$last" in
                 *INTERRUPTED*) printf '%-30s INTERRUPTED %s%s tests\n' "$host" "$logs" "$total" ;;
-                *DONE*) printf '%-30s DONE      %s%s tests\n' "$host" "$logs" "$total" ;;
+                *DONE*)
+                    if [ "$mode" = sequential-pair ] && [ "$over" != 1 ] \
+                       && [ -n "$expected" ] && [ "$logs" -lt "$expected" ] 2>/dev/null; then
+                        printf '%-30s WAITING   %s%s tests (between its rounds)\n' "$host" "$logs" "$total"
+                    else
+                        printf '%-30s DONE      %s%s tests\n' "$host" "$logs" "$total"
+                    fi ;;
                 '')     printf '%-30s RUNNING   %s tests so far\n' "$host" "$logs" ;;
-                *)      printf '%-30s RUNNING   %s%s tests   %s\n' "$host" "$logs" "$total" "$last" ;;
+                *)  if [ "$mode" = rolling ]; then
+                        printf '%-30s RUNNING   %s tests so far\n' "$host" "$logs"
+                    else
+                        printf '%-30s RUNNING   %s%s tests   %s\n' "$host" "$logs" "$total" "$last"
+                    fi ;;
             esac ;;
         '')
             printf '%-30s (no data)\n' "$host" ;;
@@ -2144,6 +2390,32 @@ _status_once() {
                 while IFS= read -r ph; do
                     [ -n "$ph" ] || continue
                     _PROGRESS_EXPECTED_MAP[$ph]=$(( ${GRID_TX_COUNT[$ph]:-0} * IPERF_HOST_FLOWS ))
+                done < <(read_servers)
+            fi
+            # The run's mode and --single-server target, as run-tests
+            # recorded them when the run started (IO-074); a run with no
+            # record is read as parallel. It has ended once .run_mode,
+            # written as it ends, is no older than the record.
+            local rec="$RESULTS_BASE/$prun/.run_start"
+            _PROGRESS_MODE="" _PROGRESS_TARGET="" _PROGRESS_SENDERS=0 _PROGRESS_OVER=0
+            if [ -f "$rec" ]; then
+                _PROGRESS_MODE=$(sed -n 's/^mode=//p' "$rec" | head -n 1)
+                _PROGRESS_TARGET=$(sed -n 's/^single_server=//p' "$rec" | head -n 1)
+                [ -f "$RESULTS_BASE/$prun/.run_mode" ] && ! [ "$rec" -nt "$RESULTS_BASE/$prun/.run_mode" ] \
+                    && _PROGRESS_OVER=1
+            fi
+            if [ "$_PROGRESS_MODE" = rolling ]; then
+                # Probes until --total-time is up: no count to reach.
+                _PROGRESS_EXPECTED=""
+                _PROGRESS_EXPECTED_MAP=()
+            elif [ -n "$_PROGRESS_TARGET" ]; then
+                # One test (x host-flows) for each sender, to the target.
+                _PROGRESS_EXPECTED=$IPERF_HOST_FLOWS
+                _PROGRESS_EXPECTED_MAP=()
+                local ph
+                while IFS= read -r ph; do
+                    [ -n "$ph" ] && [ "$ph" != "$_PROGRESS_TARGET" ] || continue
+                    pair_enabled "$ph" "$_PROGRESS_TARGET" && _PROGRESS_SENDERS=$((_PROGRESS_SENDERS + 1))
                 done < <(read_servers)
             fi
             echo
@@ -2421,12 +2693,13 @@ _worker_start_server() {
     # If --server-bind is set, the remote shell resolves the substring
     # against its own interface list and passes -B <ip> to iperf -s.
     # Failure is fatal so the operator notices a wrong pattern instead
-    # of silently falling back to a 0.0.0.0 listener.
+    # of silently falling back to a 0.0.0.0 listener. --server-bind any
+    # sends no pattern: the daemon starts without -B (IO-033).
     ssh_run "$host" ": iperf-orchestrator start-server
 set -e
 $(_remote_dir_guard "$host" create)cd -- \"\$_iod\"
 $(_daemon_vars "$host")
-BIND_RAW=$(_shq "$IPERF_SERVER_BIND")
+BIND_RAW=$(_shq "$(_server_bind_pattern)")
 $_DAEMON_FUNCS
 $_DAEMON_START"
 }
@@ -2461,11 +2734,11 @@ cmd_create_scripts() {
     done < <(read_servers)
     [ "${#hosts_arr[@]}" -gt 0 ] || die "No hosts in server list"
 
-    # Resolve each peer's data-plane IP when --bind is set, so the
-    # generated run scripts can `iperf -c <data_plane_ip>` instead of
-    # connecting to the SSH/login IP (which may route over the wrong
-    # NIC). No-op when --bind is unset.
-    _resolve_peer_bind_ips "$IPERF_BIND"
+    # Resolve each peer's data-plane IP when --bind (or --server-bind) is
+    # set, so the generated run scripts can `iperf -c <data_plane_ip>`
+    # instead of connecting to the SSH/login IP (which may route over the
+    # wrong NIC). No-op when neither is set.
+    _resolve_dial_ips
 
     build_host_idx
 
@@ -2542,6 +2815,11 @@ set -u
 
 START_TIME="\${1:-0}"
 SINGLE_TARGET="\${2:-}"
+# A third argument "receive" runs no clients: this host only receives in
+# this round of a sequential mode, so the script only samples its CPU for
+# the round (IO-055) and leaves its status file to its own rounds.
+RECEIVE_ONLY=0
+[ "\${3:-}" = receive ] && RECEIVE_ONLY=1
 SOURCE="$(_dqin "$src")"
 RUN_ID="$(_dqin "$RUN_ID")"
 PORT=$IPERF_PORT
@@ -2596,7 +2874,7 @@ esac
 BIND_ARG=""
 BIND_IP=""
 BIND_IFACE=""
-if [ -n "\$BIND_RAW" ]; then
+if [ -n "\$BIND_RAW" ] && [ "\$RECEIVE_ONLY" = 0 ]; then
     command -v ip >/dev/null 2>&1 || {
         echo "ERROR: \$SOURCE: --bind needs the 'ip' command, which is not on this host" >&2
         exit 1
@@ -2625,7 +2903,10 @@ fi
 # single target is given we still want its resolved conn IP (if --bind
 # was set), so look it up in the parallel TARGETS / TARGET_CONN_IPS
 # arrays and fall back to the target itself when nothing matches.
-if [ -n "\$SINGLE_TARGET" ]; then
+if [ "\$RECEIVE_ONLY" = 1 ]; then
+    run_targets=()
+    run_conn_ips=()
+elif [ -n "\$SINGLE_TARGET" ]; then
     run_targets=( "\$SINGLE_TARGET" )
     _single_conn="\$SINGLE_TARGET"
     for ((_i=0; _i<\${#TARGETS[@]}; _i++)); do
@@ -2643,7 +2924,7 @@ fi
 
 STATUS_FILE="iperf_run_\${SOURCE_SAFE}_\${RUN_ID}.status"
 
-echo "\$(date '+%F %T') START \$SOURCE -> \${run_targets[*]}" >> "\$STATUS_FILE"
+[ "\$RECEIVE_ONLY" = 1 ] || echo "\$(date '+%F %T') START \$SOURCE -> \${run_targets[*]}" >> "\$STATUS_FILE"
 
 # Start CPU sampling. We want to capture the test window plus a small tail
 # so the "after" baseline is visible. mpstat with -P ALL gives per-core
@@ -2655,7 +2936,9 @@ echo "\$(date '+%F %T') START \$SOURCE -> \${run_targets[*]}" >> "\$STATUS_FILE"
 # made deliberately distinguishable from mpstat's so the parser can tell
 # them apart. We always prepend a "# host=<original>" line so the parser
 # knows the unsanitized hostname even if the on-disk filename was
-# rewritten.
+# rewritten. Each run of this script adds its samples to the log, header
+# and all: in sequential-pair it runs once per target, and every round's
+# samples are kept (IO-054). distribute-scripts starts the log afresh.
 SAMPLE_DURATION=\$(( DURATION + $CPU_SAMPLE_TAIL ))
 cpu_log="cpu_\${SOURCE_SAFE}_\${RUN_ID}.log"
 cpu_pid=""
@@ -2672,7 +2955,7 @@ cpu_pid=""
             sleep 1
         done
     fi
-} > "\$cpu_log" 2>&1 &
+} >> "\$cpu_log" 2>&1 &
 cpu_pid=\$!
 
 # Even hosts with no client work still receive inbound traffic from their
@@ -2757,7 +3040,7 @@ if [ -n "\$cpu_pid" ]; then
     wait "\$cpu_pid" 2>/dev/null || true
 fi
 
-echo "\$(date '+%F %T') DONE" >> "\$STATUS_FILE"
+[ "\$RECEIVE_ONLY" = 1 ] || echo "\$(date '+%F %T') DONE" >> "\$STATUS_FILE"
 EOF
         chmod +x "$script" || die "create-scripts: could not make $script executable"
         vlog "  created $script (targets: ${#targets[@]})"
@@ -2802,15 +3085,18 @@ _worker_distribute_script() {
     # Only delete files belonging to this run-id so prior runs sharing
     # the same $REMOTE_DIR aren't collateral damage. The run id is quoted
     # as well: a '*' or a space in it must not widen what rm matches.
-    local rd h statuses=""
+    local rd h statuses="" cpus=""
     _sqin_to rd "$REMOTE_DIR"
     # This run's test logs, by _iorunlog (IO-009), and each listed host's
     # status file by its exact name: not iperf_run_*_<run-id>.status,
-    # which also matches a run whose id ends in _<run-id>.
+    # which also matches a run whose id ends in _<run-id>. Its CPU log
+    # too, by name: each run of the script adds to it (IO-054), so an
+    # earlier attempt at this run must not leave its samples there.
     while IFS= read -r h; do
         [ -n "$h" ] && statuses+=" $(_shq "iperf_run_$(_sanitize_host "$h")_${RUN_ID}.status")"
+        [ -n "$h" ] && cpus+=" $(_shq "cpu_$(_sanitize_host "$h")_${RUN_ID}.log")"
     done < <(read_servers)
-    local clean_run="( cd '$rd' && $(_run_log_pred)for _iof in iperf_test_*.log; do _iorunlog \"\$_iof\" && rm -f -- \"\$_iof\"; done; rm -f --$statuses ); "
+    local clean_run="( cd '$rd' && $(_run_log_pred)for _iof in iperf_test_*.log; do _iorunlog \"\$_iof\" && rm -f -- \"\$_iof\"; done; rm -f --$statuses$cpus ); "
     # The script goes to a temp name first and is then renamed over the
     # real one, after rm -f has removed whatever stood there: a symlink
     # planted at the run script's name is replaced, never followed (a
@@ -2881,12 +3167,57 @@ _worker_stop_run() {
     ssh_run "$host" "$s"
 }
 
-# Signal handler: on Ctrl-C or SIGTERM during run-tests / cmd_all, stop
-# this run's work on every host (_worker_stop_run), then the iperf daemons
-# we spawned, so nothing lingers. Both steps are idempotent and parallel.
+# Signal handler: on Ctrl-C or SIGTERM during start, run-tests or cmd_all,
+# stop this run's work on every host (_worker_stop_run), then the iperf
+# daemons we spawned, so nothing lingers. Both steps are idempotent and
+# parallel. A second Ctrl-C or SIGTERM does not cut them short (IO-041):
+# it only says that the stop is still going on.
 _orchestrator_signal_cleanup() {
-    trap - INT TERM
+    trap '_orchestrator_signal_again' INT TERM
+    trap - EXIT
     warn "interrupted; stopping this run and the iperf servers on all hosts"
+    _orchestrator_stop_all
+    exit 130
+}
+
+# EXIT handler for all and run (IO-024), set when start-servers begins and
+# cleared once stop-servers has run: an error that ends the run in between
+# (a failed gate, the --bind check, a step of the analysis that cannot go
+# on) would otherwise leave every daemon that started listening until
+# someone ran stop. It does what the
+# signal handler does and keeps the error's exit status. Bash does not run
+# it in subshells, so a worker's own exit never sets it off; it clears
+# itself first, so an error inside it ends the clean-up, not a loop.
+_orchestrator_exit_cleanup() {
+    local rc=$?
+    trap - EXIT
+    trap '_orchestrator_signal_again' INT TERM
+    warn "the run stopped with an error (exit status $rc); stopping this run and the iperf servers on all hosts before exiting (the files on the hosts stay)"
+    _orchestrator_stop_all
+    exit "$rc"
+}
+
+# Ctrl-C or SIGTERM while a handler above is stopping things.
+_orchestrator_signal_again() {
+    warn "still stopping this run and the iperf servers on all hosts: this ends once every host has answered, or ssh has given up on it (after ConnectTimeout, 10 s by default). SIGKILL (kill -9) ends it at once and leaves running whatever it has not stopped yet."
+}
+
+# --single-server can only be used by a sequential-host round, against a
+# host in the list. run-tests checks it once the scripts are out; all,
+# run and start check it here first, before any host is contacted, so a
+# value they cannot use starts no daemon (IO-024).
+_check_single_server() {
+    [ -n "$IPERF_SINGLE_SERVER" ] || return 0
+    [ "$1" = "sequential-host" ] \
+        || die "--single-server only applies to sequential-host mode (got $1)"
+    _validate_server_list
+    read_servers | grep -xF -- "$IPERF_SINGLE_SERVER" >/dev/null \
+        || die "--single-server: '$IPERF_SINGLE_SERVER' is not in the server list"
+}
+
+# What both handlers do: end this run's ssh jobs, then stop this run's work
+# on every host and the iperf daemons. Best effort throughout.
+_orchestrator_stop_all() {
     # First end this run's own ssh jobs (a test round still in flight).
     # A Ctrl-C at a terminal reaches them anyway, but a SIGTERM sent to
     # this process alone does not: they would run on until the round
@@ -2902,7 +3233,21 @@ _orchestrator_signal_cleanup() {
         _validate_server_list && parallel_hosts _worker_stop_run || true
     fi
     cmd_stop_servers || true
-    exit 130
+}
+
+# _check_mode VERB MODE: refuse a run mode that is none of the four (IO-023).
+# One typed on the command line is refused as an unknown argument, so a bad
+# MODE here came from the plan's mode= or IPERF_MODE. gen, start, run, all
+# and run-tests check it after reading their own arguments, so a mode given
+# there still wins (`gen parallel` repairs the plan), and before they contact
+# any host.
+_check_mode() {
+    case "$2" in
+        parallel|sequential-host|sequential-pair|rolling) return 0 ;;
+    esac
+    local from="IPERF_MODE / mode= in the plan"
+    [ -n "$PLAN_FILE" ] && [ -f "$PLAN_FILE" ] && from+=" $(_plan_name)"
+    die "$1: unknown mode $(_shown "$2") from $from (expected parallel, sequential-host, sequential-pair or rolling). No host was contacted."
 }
 
 cmd_run_tests() {
@@ -2912,16 +3257,38 @@ cmd_run_tests() {
     for a in "$@"; do
         case "$a" in
             --keep-going) kg=1 ;;
-            *) [ -n "$mode" ] || mode="$a" ;;
+            # One mode at most, as with run and start; any other word is
+            # refused, not dropped (IO-035).
+            parallel|sequential-host|sequential-pair|rolling)
+                [ -z "$mode" ] || die "run-tests: unknown argument: $a (a mode was already given: $mode)"
+                mode="$a" ;;
+            *) die "run-tests: unknown argument: $a (expected a mode and/or --keep-going)" ;;
         esac
     done
     mode="${mode:-${IPERF_MODE:-parallel}}"
-    case "$mode" in
-        parallel|sequential-host|sequential-pair|rolling) ;;
-        *) die "unknown mode: $mode (expected parallel|sequential-host|sequential-pair|rolling)" ;;
-    esac
+    _check_mode run-tests "$mode"
     if [ -n "$IPERF_SINGLE_SERVER" ] && [ "$mode" != "sequential-host" ]; then
         die "--single-server only applies to sequential-host mode (got $mode)"
+    fi
+    # Without --run-id, run the run that create-scripts (and
+    # distribute-scripts) staged, if 'latest' names one whose round has
+    # not begun, rather than start a second run beside it (IO-046). Its
+    # scripts are still written and copied again below, with this
+    # command's settings.
+    if [ "${_RUN_ID_EXPLICIT:-0}" = 0 ] && [ -z "$RUN_ID" ] && [ -L "$RESULTS_BASE/latest" ]; then
+        local staged f
+        staged=$(readlink "$RESULTS_BASE/latest" 2>/dev/null)
+        case "$staged" in ""|.|..|*/*) staged="" ;; esac
+        if [ -n "$staged" ] && [ ! -e "$RESULTS_BASE/$staged/.run_mode" ] \
+           && ! grep -q '\] Mode: ' "$RESULTS_BASE/$staged/logs/orchestrator.log" 2>/dev/null; then
+            for f in "$RESULTS_BASE/$staged/scripts/"run_*.sh; do
+                [ -f "$f" ] || continue
+                RUN_ID="$staged"
+                _ensure_run_id
+                log "Run ID: $RUN_ID (staged by create-scripts)"
+                break
+            done
+        fi
     fi
     # rolling is self-starting (doesn't use per-host run scripts).
     # Other modes generate + distribute the per-host scripts as part
@@ -2932,7 +3299,7 @@ cmd_run_tests() {
         _validate_server_list
         # Rolling mode is self-starting (no create-scripts step), so it
         # needs its own peer-IP probe before _run_rolling spawns iperf.
-        _resolve_peer_bind_ips "$IPERF_BIND"
+        _resolve_dial_ips
     else
         cmd_create_scripts
         # A host without its script cannot run the round, so stop here
@@ -2941,6 +3308,7 @@ cmd_run_tests() {
         if ! cmd_distribute_scripts; then
             if [ "$kg" = "1" ]; then
                 warn "run-tests: continuing without the host(s) that failed distribute-scripts (--keep-going)"
+                _step_failed distribute-scripts ${PARALLEL_FAILED[@]+"${PARALLEL_FAILED[@]}"}
             else
                 die "run-tests: distribute-scripts failed on ${#PARALLEL_FAILED[@]} host(s); fix them and re-run, or pass --keep-going to test the rest"
             fi
@@ -2955,6 +3323,20 @@ cmd_run_tests() {
     local n_hosts; n_hosts=$(read_servers | wc -l)
     [ "$n_hosts" -ge 2 ] || die "run-tests needs at least 2 hosts (got $n_hosts)"
     log "Mode: $mode  Run ID: $RUN_ID"
+    # What `status` needs to read a run's progress while it runs (IO-074):
+    # its mode and any --single-server target. .run_mode is written only
+    # when the run ends.
+    {
+        printf 'mode=%s\n' "$mode"
+        [ -z "$IPERF_SINGLE_SERVER" ] || printf 'single_server=%s\n' "$IPERF_SINGLE_SERVER"
+    } > "$RESULTS_DIR/.run_start"
+    # Rounds add to their hosts' run logs (IO-054): start this run's empty.
+    if [ "$mode" != rolling ]; then
+        while IFS= read -r h; do
+            [ -n "$h" ] && : > "$LOGS_DIR/run_$(_sanitize_host "$h").log"
+        done < <(read_servers)
+    fi
+    _ROUND_FAILED=()
 
     case "$mode" in
         parallel)         _run_one_round "$(( $(date +%s) + START_DELAY ))" "" ;;
@@ -2984,8 +3366,47 @@ cmd_run_tests() {
     esac
 
     printf '%s\n' "$mode" > "$RESULTS_DIR/.run_mode"
+    # A host whose part of the round ended in an error (its log under
+    # logs/ says which) is a failed step for all and run (IO-045); the
+    # round itself goes on, and run-tests' own exit status is as it was.
+    if [ "${#_ROUND_FAILED[@]}" -gt 0 ]; then
+        local -A _rf_seen=()
+        local _rf _rf_hosts=()
+        for _rf in "${_ROUND_FAILED[@]}"; do
+            [ -n "${_rf_seen[$_rf]:-}" ] && continue
+            _rf_seen[$_rf]=1; _rf_hosts+=("$_rf")
+        done
+        _step_failed run-tests "${_rf_hosts[@]}"
+    fi
     [ "$own_trap" = 1 ] && trap - INT TERM
     return 0
+}
+
+# The round's ssh sessions (parallel, all->one, rolling) are opened at
+# most --ssh-jobs at a time (IO-042): a jump host's sshd refuses logins
+# beyond its MaxStartups. Each session stays open until its host's part
+# ends, so the cap is on the opening only. A session is opening until the
+# first line its remote command prints, _SESSION_OPEN, is in its log, or
+# it has ended. _OPENING holds, in threes, the pid, the log and the log's
+# size when the session started, of those opening: a host's log can hold
+# its earlier rounds (IO-054), so only what follows that size is read.
+_SESSION_OPEN='iperf-orchestrator: session open'
+_OPENING=()
+# _opening_wait MAX: return once fewer than MAX sessions are opening.
+_opening_wait() {
+    local max="$1" i still
+    while :; do
+        still=()
+        for ((i = 0; i < ${#_OPENING[@]}; i += 3)); do
+            kill -0 "${_OPENING[i]}" 2>/dev/null || continue
+            tail -c "+$(( _OPENING[i+2] + 1 ))" "${_OPENING[i+1]}" 2>/dev/null \
+                | grep -qxF -- "$_SESSION_OPEN" && continue
+            still+=("${_OPENING[i]}" "${_OPENING[i+1]}" "${_OPENING[i+2]}")
+        done
+        _OPENING=(${still[@]+"${still[@]}"})
+        [ $(( ${#_OPENING[@]} / 3 )) -lt "$max" ] && return 0
+        sleep 0.1 2>/dev/null || sleep 1
+    done
 }
 
 # Rolling probe: each host runs an independent loop for IPERF_TOTAL_TIME
@@ -2999,6 +3420,7 @@ _run_rolling() {
     local hosts=()
     while IFS= read -r h; do [ -n "$h" ] && hosts+=("$h"); done < <(read_servers)
     local pids=() src
+    _OPENING=()
     for src in "${hosts[@]}"; do
         local peers="" peer_conn_ips_decl="declare -A PEER_CONN_IPS=( " p qp qc
         for p in "${hosts[@]}"; do
@@ -3022,7 +3444,22 @@ _run_rolling() {
         local hostlog="$LOGS_DIR/rolling_${src_safe}.log"
         # Its -v trace (fd 3) goes to this host's session log, as it always
         # has: the hosts' long snippets, traced at once, would interleave.
+        # The CPU sampler's bound: the window, plus one probe for those
+        # still running at its end (the test timeout, or duration + 30 with
+        # none) and a margin for the launch jitter. The loop stops it once
+        # its last probe has drained (IO-073). A host with no enabled peers
+        # samples the window only.
+        local sample_secs="$IPERF_TOTAL_TIME"
+        if [ -n "$peers" ]; then
+            if [ "$test_timeout" -gt 0 ]; then
+                sample_secs=$((IPERF_TOTAL_TIME + test_timeout + 3))
+            else
+                sample_secs=$((IPERF_TOTAL_TIME + IPERF_DURATION + 33))
+            fi
+        fi
+        _opening_wait "$IPERF_SSH_JOBS"
         ssh_run "$src" "
+            echo $(_shq "$_SESSION_OPEN")
             set -u
             $(_remote_dir_guard "$src" create)
             cd '$rd'
@@ -3035,23 +3472,38 @@ _run_rolling() {
                 ''|*[!0-9]*) ;;
                 *) echo \"\$_sid\" > \"\$_sidf\" && trap 'rm -f \"\$_sidf\"' EXIT ;;
             esac
-            # Background CPU sampler running for the whole rolling window
-            # (mpstat if present, /proc/stat fallback otherwise). Same
-            # filename + header format as the parallel/sequential modes,
-            # so parse-cpu and make-heatmap consume it unchanged.
-            {
-                echo \"# host=$q_src\"
-                if command -v mpstat >/dev/null 2>&1; then
-                    LC_ALL=C S_TIME_FORMAT=ISO mpstat -P ALL 1 $IPERF_TOTAL_TIME 2>&1
-                else
-                    echo \"# fallback=proc_stat host=$q_src samples=$IPERF_TOTAL_TIME\"
-                    for _ in \$(seq 1 $IPERF_TOTAL_TIME); do
-                        date '+%F %T'
-                        head -n1 /proc/stat
-                        sleep 1
-                    done
-                fi
-            } > \"cpu_${q_safe}_$q_rid.log\" 2>&1 &
+            # Background CPU sampler (mpstat if present, /proc/stat
+            # fallback otherwise). Same filename + header format as the
+            # parallel/sequential modes, so parse-cpu and make-heatmap
+            # consume it unchanged. It samples until the last probe has
+            # drained, which can be up to one probe past the window, and is
+            # stopped then (IO-073). Started from a subshell, so the loop's
+            # waits see only its probes, and through exec, so cpu_pid is
+            # mpstat's own.
+            cpu_pid=\$( (
+                {
+                    echo \"# host=$q_src\"
+                    if command -v mpstat >/dev/null 2>&1; then
+                        LC_ALL=C S_TIME_FORMAT=ISO exec mpstat -P ALL 1 $sample_secs 2>&1
+                    else
+                        echo \"# fallback=proc_stat host=$q_src samples=$sample_secs\"
+                        for _ in \$(seq 1 $sample_secs); do
+                            date '+%F %T'
+                            head -n1 /proc/stat
+                            sleep 1
+                        done
+                    fi
+                } > \"cpu_${q_safe}_$q_rid.log\" 2>&1 < /dev/null &
+                echo \$!
+            ) )
+            # Stop it: only while that pid is still in this loop's session,
+            # never a process that has taken its number since.
+            _iostopcpu() {
+                _iops=\$(ps -o sid= -p \"\$cpu_pid\" 2>/dev/null | tr -d ' ')
+                [ -n \"\$_iops\" ] || _iops=\$(sed 's/.*) //' /proc/\$cpu_pid/stat 2>/dev/null | cut -d' ' -f4)
+                [ -n \"\$_sid\" ] && [ \"\$_iops\" = \"\$_sid\" ] && kill \"\$cpu_pid\" 2>/dev/null
+                return 0
+            }
             # Resolve --bind once for this host. The value is a substring
             # matched against 'ip -o -4 addr show'; the first matching
             # line's IPv4 is what we bind to.
@@ -3074,6 +3526,11 @@ _run_rolling() {
                 BIND_ARG=\"-B \$BIND_IP\"
                 echo \"[bind] $q_src: '\$BIND_RAW' -> iface=\$BIND_IFACE ip=\$BIND_IP\"
             fi
+            # This host's status file, as the run scripts keep theirs:
+            # START now, DONE once its loop has ended, so status can tell
+            # a finished rolling run from one still going (IO-061).
+            _stf=\"iperf_run_${q_safe}_$q_rid.status\"
+            echo \"\$(date '+%F %T') START $q_src rolling\" > \"\$_stf\"
             PEERS=( $peers )
             # Same hard per-test cap as the generated run scripts: a probe
             # that wedges on a dead peer must not eat the rolling window.
@@ -3091,7 +3548,9 @@ _run_rolling() {
             # would divide by zero at target-pick time.
             if [ \${#PEERS[@]} -eq 0 ]; then
                 echo \"[rolling] $q_src: no enabled outbound pairs; sampling CPU only\"
-                wait
+                sleep $IPERF_TOTAL_TIME
+                _iostopcpu
+                echo \"\$(date '+%F %T') DONE\" >> \"\$_stf\"
                 exit 0
             fi
             END_TIME=\$(( \$(date +%s) + $IPERF_TOTAL_TIME ))
@@ -3109,6 +3568,9 @@ _run_rolling() {
                     wait -n 2>/dev/null || wait
                     active=\$((active - 1))
                 done
+                # A slot can free after the window has closed: then start
+                # no more probes (IO-073).
+                [ \$(date +%s) -lt \$END_TIME ] || break
                 min=999999
                 cands=()
                 for t in \"\${PEERS[@]}\"; do
@@ -3156,14 +3618,22 @@ _run_rolling() {
                 ) &
                 active=\$((active + 1))
             done
-            # Drain any in-flight flows before returning.
+            # Drain any in-flight flows, then stop the sampler, which ran on
+            # for them (IO-073).
             wait
+            _iostopcpu
+            echo \"\$(date '+%F %T') DONE\" >> \"\$_stf\"
         " > "$hostlog" 2>&1 3>&1 &
         pids+=("$!")
+        _OPENING+=("$!" "$hostlog" 0)
     done
-    log "Launched ${#pids[@]} probes; running for ${IPERF_TOTAL_TIME}s..."
+    log "Rolling loops started on ${#pids[@]} host(s): new probes for ${IPERF_TOTAL_TIME}s, then the ones still running finish..."
     local pid
-    for pid in "${pids[@]}"; do wait "$pid" || true; done
+    local i=0
+    for pid in "${pids[@]}"; do
+        wait "$pid" || _ROUND_FAILED+=("${hosts[$i]}")
+        i=$((i + 1))
+    done
     # A dry run's commands went to the session logs with the trace: show them.
     if [ "${IPERF_DRY_RUN:-0}" = "1" ]; then
         for src in "${hosts[@]}"; do cat "$LOGS_DIR/rolling_$(_sanitize_host "$src").log" >&3; done
@@ -3197,30 +3667,85 @@ _run_all_to_one() {
 # the given start_time and (optional) single target. With no source list,
 # fan out to every host in the server list (this is what `parallel` mode
 # uses). With one source, run just it (sequential-host / sequential-pair).
+# A batch with named sources also runs the script of each host that only
+# receives in it -- the target, or each host a source sends to -- as
+# "receive": it samples that host's CPU for the round and starts no
+# client, so a receiving host's CPU is sampled as a sender's is (IO-055).
 _run_one_round() {
     local start_time="$1" target="$2"; shift 2
-    local sources=()
+    local sources=() receivers=() named=0 h s
     if [ "$#" -gt 0 ]; then
         sources=("$@")
+        named=1
+        if [ -n "$target" ]; then
+            receivers=("$target")
+        else
+            while IFS= read -r h; do
+                [ -n "$h" ] || continue
+                for s in "${sources[@]}"; do [ "$h" = "$s" ] && continue 2; done
+                for s in "${sources[@]}"; do
+                    pair_enabled "$s" "$h" && { receivers+=("$h"); break; }
+                done
+            done < <(read_servers)
+        fi
     else
-        local h
         while IFS= read -r h; do [ -n "$h" ] && sources+=("$h"); done < <(read_servers)
     fi
-    local pids=() src
+    local pids=() who=() src r off
+    _OPENING=()
+    # The receivers first, so their samplers are running when the
+    # senders' clients start. Their sessions count against --ssh-jobs as
+    # the senders' do (IO-042).
+    for r in ${receivers[@]+"${receivers[@]}"}; do
+        local rsafe; rsafe=$(_sanitize_host "$r")
+        local rlog="$LOGS_DIR/run_${rsafe}.log"
+        printf '=== %s %s -> %s (receiving: CPU samples only) ===\n' "$(ts)" "${sources[*]}" "$r" >> "$rlog"
+        _opening_wait "$IPERF_SSH_JOBS"
+        off=$(wc -c < "$rlog")
+        ssh_run "$r" "echo $(_shq "$_SESSION_OPEN"); $(_remote_dir_guard "$r")$(_shq "$REMOTE_DIR/run_iperf_${rsafe}_${RUN_ID}.sh") $start_time '' receive" >> "$rlog" 2>&1 &
+        pids+=("$!"); who+=("$r")
+        _OPENING+=("$!" "$rlog" "$off")
+    done
     for src in "${sources[@]}"; do
         local safe; safe=$(_sanitize_host "$src")
         local hostlog="$LOGS_DIR/run_${safe}.log"
         local script="$REMOTE_DIR/run_iperf_${safe}_${RUN_ID}.sh"
         local arg=""
         [ -n "$target" ] && arg=" $(_shq "$target")"
+        # A host takes part in several rounds of a sequential mode (one
+        # per target in sequential-pair, one per sender it receives from):
+        # each round adds its session to the host's run log under a line
+        # naming the round, so every round's output is kept (IO-054);
+        # cmd_run_tests starts the run logs empty.
+        if [ "$named" = 1 ]; then
+            local to="$target"
+            [ -n "$to" ] || to="${receivers[*]+"${receivers[*]}"}"
+            printf '=== %s %s -> %s ===\n' "$(ts)" "$src" "${to:-(no targets)}" >> "$hostlog"
+        else
+            : > "$hostlog"
+        fi
+        _opening_wait "$IPERF_SSH_JOBS"
+        off=$(wc -c < "$hostlog")
         # REMOTE_DIR is checked again right before its script runs as the
         # SSH user (IO-003): a directory someone else can write to may
         # hold a script swapped in since distribute-scripts.
-        ssh_run "$src" "$(_remote_dir_guard "$src")$(_shq "$script") $start_time$arg" > "$hostlog" 2>&1 &
-        pids+=("$!")
+        ssh_run "$src" "echo $(_shq "$_SESSION_OPEN"); $(_remote_dir_guard "$src")$(_shq "$script") $start_time$arg" >> "$hostlog" 2>&1 &
+        pids+=("$!"); who+=("$src")
+        _OPENING+=("$!" "$hostlog" "$off")
     done
+    # The scripts wait for start_time; a session that opened after it
+    # started its host's tests late, out of step with the others.
+    if [ "$start_time" -gt 0 ] && [ "${START_DELAY:-0}" -gt 0 ]; then
+        _opening_wait 1
+        local late=$(( $(date +%s) - start_time ))
+        [ "$late" -gt 0 ] && warn "opening the round's ${#pids[@]} ssh session(s), --ssh-jobs $IPERF_SSH_JOBS at a time, ran ${late} s past the scheduled start, so the hosts did not start their tests together: raise --start-delay (now $START_DELAY s)"
+    fi
     local p
-    for p in "${pids[@]}"; do wait "$p" || true; done
+    local i=0
+    for p in "${pids[@]}"; do
+        wait "$p" || _ROUND_FAILED+=("${who[$i]}")
+        i=$((i + 1))
+    done
 }
 
 #------------------------------------------------------------------------------
@@ -3903,11 +4428,14 @@ def parse_mpstat(path):
         s = line.strip()
         if not s:
             continue
-        # Skip the global "Linux ..." banner and the trailing "Average:" block
+        # Skip the "Linux ..." banner and the "Average:" block. A log may
+        # hold several mpstat runs one after the other (a sequential-pair
+        # host samples once per round, IO-054), each with its own banner
+        # and averages, so read on past them to the next run's samples.
         if s.startswith('Linux '):
             continue
         if s.startswith('Average:'):
-            break
+            continue
 
         toks = line.split()
         if len(toks) < len(header):
@@ -3991,21 +4519,25 @@ def parse_mpstat(path):
 def parse_proc_stat_fallback(path):
     """Parse the /proc/stat fallback. Each sample is a date line + the
     'cpu  ...' aggregate line. We compute deltas between samples. No
-    per-core data, so per-core fields stay blank."""
+    per-core data, so per-core fields stay blank. A log may hold several
+    sampling runs, each starting with its '# fallback=' line (one per
+    sequential-pair round, IO-054); deltas are taken within a run only,
+    never across the gap between two."""
     with open(path) as f:
         text = f.read()
 
     if "fallback=proc_stat" not in text:
         return None
 
-    cpu_lines = [l for l in text.splitlines() if l.startswith("cpu ")]
-    if len(cpu_lines) < 2:
-        return None
-
     # /proc/stat fields after "cpu": user nice system idle iowait irq
     # softirq steal guest guest_nice
-    samples = []
-    for line in cpu_lines:
+    runs = [[]]
+    for line in text.splitlines():
+        if line.startswith("# fallback=proc_stat") and runs[-1]:
+            runs.append([])
+            continue
+        if not line.startswith("cpu "):
+            continue
         parts = line.split()
         try:
             vals = [int(x) for x in parts[1:]]
@@ -4014,12 +4546,18 @@ def parse_proc_stat_fallback(path):
         # Pad to 10 if older kernel
         while len(vals) < 10:
             vals.append(0)
-        samples.append(vals)
+        runs[-1].append(vals)
+
+    pairs = []
+    for samples in runs:
+        pairs.extend(zip(samples, samples[1:]))
+    if not pairs:
+        return None
 
     total_pcts = []
     peak_sys = 0.0
     peak_user = 0.0
-    for prev, cur in zip(samples, samples[1:]):
+    for prev, cur in pairs:
         diff = [c - p for c, p in zip(cur, prev)]
         total = sum(diff)
         if total <= 0:
@@ -6118,21 +6656,25 @@ PYEOF
 #------------------------------------------------------------------------------
 # process: pull results from the fleet and render the analysis artifacts.
 #   collect-results -> parse-csv -> parse-cpu -> make-pivot -> make-heatmap
+# Every step runs whatever an earlier one did, so that as much as possible
+# is written; process then exits 1 if any failed, naming each in its last
+# line (IO-077). A step that cannot go on at all (make-pivot with no CSV)
+# still stops it there.
 cmd_process() {
-    local rc=0
-    cmd_collect_results
-    cmd_parse_csv
-    cmd_parse_cpu
-    cmd_make_pivot
-    # Its status is process's own (IO-060): the `if` below used to end the
-    # function with 0 when no overlay was asked for, hiding a failure.
-    cmd_make_heatmap || rc=$?
+    local n0=${#_STEP_FAILURES[@]}
+    cmd_collect_results || _step_failed collect-results ${PARALLEL_FAILED[@]+"${PARALLEL_FAILED[@]}"}
+    cmd_parse_csv       || _step_failed parse-csv
+    cmd_parse_cpu       || _step_failed parse-cpu
+    cmd_make_pivot      || _step_failed make-pivot
+    # make-heatmap's failure (a missing numpy or matplotlib, IO-060) is
+    # process's too.
+    cmd_make_heatmap    || _step_failed make-heatmap
     # Opt-in: only when --overlay (or one of the --overlay-* flags, or
     # $IPERF_OVERLAY) asked for it. `export-overlay` writes it on demand.
     if [ "$IPERF_OVERLAY" = "1" ]; then
-        cmd_export_overlay || rc=$?
+        cmd_export_overlay || _step_failed export-overlay
     fi
-    return "$rc"
+    _steps_failed_since "$n0" process
 }
 
 #------------------------------------------------------------------------------
@@ -6144,13 +6686,15 @@ cmd_all() {
         case "$arg" in
             --keep-going)                              keep_going=1 ;;
             parallel|sequential-host|sequential-pair|rolling)  mode="$arg" ;;
-            *) die "cmd_all: unknown argument: $arg (expected mode and/or --keep-going)" ;;
+            *) die "${_IPERF_ORCH_VERB:-all}: unknown argument: $arg (expected mode and/or --keep-going)" ;;
         esac
     done
+    _check_mode "${_IPERF_ORCH_VERB:-all}" "$mode"
 
     # The pipeline ends by deleting REMOTE_DIR on every host: refuse one
     # that can never be the tool's own before anything starts (IO-004).
     _require_removable_remote_dir "${_IPERF_ORCH_VERB:-all}"
+    _check_single_server "$mode"
 
     # Stop iperf daemons across the fleet on Ctrl-C / SIGTERM.
     trap '_orchestrator_signal_cleanup' INT TERM
@@ -6159,6 +6703,7 @@ cmd_all() {
     # touch any host or even check the server list).
     if ! cmd_doctor; then
         if [ "$keep_going" = "1" ]; then
+            _step_failed doctor
             warn "doctor reported issues; continuing because --keep-going was passed"
         else
             die "doctor reported issues; install missing tools or pass --keep-going"
@@ -6168,16 +6713,28 @@ cmd_all() {
     _ensure_run_id
     _validate_server_list
 
-    log "=== Running full pipeline (run-tests mode: $mode${keep_going:+, --keep-going})  ==="
+    # keep_going is 0 or 1, never empty, so test it (IO-032): the banner
+    # and the run's orchestrator.log say --keep-going only when it was given.
+    local kg_note=""
+    [ "$keep_going" = "1" ] && kg_note=", --keep-going"
+    log "=== Running full pipeline (run-tests mode: $mode$kg_note)  ==="
     log "Run ID: $RUN_ID"
     log "Results dir: $RESULTS_DIR"
     log "At the end: delete REMOTE_DIR $(_cmt "$REMOTE_DIR") on every host$(_plan_origin) -- only the files this tool writes there, then the directory; anything else in it stops the delete."
 
+    # Each failed step is recorded, for the run's last line and its exit
+    # status (IO-045). Up to the analysis one stops the run, unless
+    # --keep-going; from the analysis on (process, stop-servers, cleanup)
+    # the run goes on to its report either way, and exits 1 after it.
+    local analysed=0
     _all_gate() {
         local step="$1"
         if [ "${#PARALLEL_FAILED[@]}" -gt 0 ]; then
+            _step_failed "$step" "${PARALLEL_FAILED[@]}"
             if [ "$keep_going" = "1" ]; then
                 warn "$step had ${#PARALLEL_FAILED[@]} failure(s); continuing (--keep-going)"
+            elif [ "$analysed" = "1" ]; then
+                warn "$step had ${#PARALLEL_FAILED[@]} failure(s); continuing to the report (the run exits 1 at its end)"
             else
                 die "$step had ${#PARALLEL_FAILED[@]} failure(s); aborting (use --keep-going to continue, or re-run the failing step)"
             fi
@@ -6186,8 +6743,12 @@ cmd_all() {
 
     cmd_check_iperf;         _all_gate check-iperf
     cmd_check_servers;       _all_gate check-servers
+    # From here until stop-servers has run, an error that ends the run
+    # stops this run and the daemons on its way out (IO-024).
+    trap '_orchestrator_exit_cleanup' EXIT
     cmd_start_servers;       _all_gate start-servers
     cmd_run_tests "$mode"   # also runs create-scripts + distribute-scripts internally
+    analysed=1
     if [ "${IPERF_DRY_RUN:-0}" = "1" ]; then
         # No test ran, so there is nothing to collect or analyse (IO-036).
         log "--dry-run: no test ran, so the analysis (collect-results, parse-csv, parse-cpu, make-pivot, make-heatmap) is skipped"
@@ -6195,6 +6756,7 @@ cmd_all() {
         cmd_process          # collect + parse-csv + parse-cpu + make-pivot + make-heatmap
     fi
     cmd_stop_servers;        _all_gate stop-servers
+    trap - EXIT
     _IPERF_ORCH_INTERNAL=1 cmd_cleanup
     _all_gate cleanup
     if [ "${IPERF_DRY_RUN:-0}" = "1" ]; then
@@ -6232,6 +6794,8 @@ cmd_all() {
     fi
 
     trap - INT TERM
+    # run names the failed steps after its own summary; all does it here.
+    [ "${_IPERF_ORCH_VERB:-all}" = "run" ] || _steps_failed_since 0 all
 }
 
 #==============================================================================
@@ -6261,7 +6825,9 @@ _gen_settings() {
     echo "# mode=$1"
     echo "# port=$IPERF_PORT duration=$IPERF_DURATION streams=$IPERF_STREAMS host_flows=$IPERF_HOST_FLOWS total_time=$IPERF_TOTAL_TIME"
     echo "# bandwidth=$IPERF_BANDWIDTH length=$IPERF_LENGTH window=$IPERF_WINDOW mss=$IPERF_MSS no_nagle=$IPERF_NO_NAGLE"
-    echo "# bind=$IPERF_BIND server_bind=$IPERF_SERVER_BIND"
+    # server_bind= as given, empty when it only follows --bind, so the
+    # daemons follow a later --bind or bind= too (shared_tools IO-040).
+    echo "# bind=$IPERF_BIND server_bind=$_SERVER_BIND_GIVEN"
     echo "# ssh_user=$SSH_USER remote_dir=$REMOTE_DIR"
     [ -z "$2" ] || echo "#$2"
 }
@@ -6384,6 +6950,7 @@ cmd_gen() {
             *) die "gen: unknown argument: $a (expected a mode and/or --grid)" ;;
         esac
     done
+    _check_mode gen "$mode"
     _validate_server_list
 
     # If the input is already a grid (re-gen from a hand-edited plan),
@@ -6481,11 +7048,22 @@ cmd_start() {
         esac
     done
     [ -n "$mode" ] || mode="${IPERF_MODE:-parallel}"
+    _check_mode start "$mode"
+    _check_single_server "$mode"
+    # Ctrl-C or SIGTERM from here on stops the daemons as well (IO-041),
+    # not only once run-tests has begun. Cleared at the end only if set
+    # here: start leaves its daemons running when it finishes.
+    local start_trap=1
+    [ -n "$(trap -p INT)" ] && start_trap=0
+    trap '_orchestrator_signal_cleanup' INT TERM   # before start-servers
     cmd_start_servers
+    # start leaves its daemons up for the next verb, and so does a start
+    # that stops here: a second start uses the ones already listening.
     if [ ${#PARALLEL_FAILED[@]} -gt 0 ] && [ "$keep_going" != "1" ]; then
-        die "start-servers had ${#PARALLEL_FAILED[@]} failure(s); fix the hosts or pass --keep-going"
+        die "start-servers had ${#PARALLEL_FAILED[@]} failure(s); fix the hosts or pass --keep-going (the daemons that did start are still running; '$PROG stop' stops them)"
     fi
     cmd_run_tests "$mode"
+    [ "$start_trap" = 1 ] && trap - INT TERM
     log "Tests done. The iperf2 daemons are still running."
     log "Next: $PROG summarize      # collect + parse + pivot + heatmap + hints"
     log "      $PROG stop           # stop the daemons ('$PROG clean' removes every trace)"
@@ -6496,6 +7074,9 @@ cmd_start() {
 # means": collect + parse + pivot + heatmap, then the pivot itself, the
 # throughput summary, and what to do next.
 cmd_summarize() {
+    # process's steps and results-summary: every one runs, and summarize
+    # exits 1 if any failed, naming each in its last line (IO-077).
+    local n0=${#_STEP_FAILURES[@]}
     cmd_process
     local pivot="$RESULTS_DIR/iperf_pivot.txt"
     if [ -f "$pivot" ]; then
@@ -6503,7 +7084,8 @@ cmd_summarize() {
         cat "$pivot"
         echo
     fi
-    cmd_results_summary
+    cmd_results_summary || _step_failed results-summary
+    _steps_failed_since "$n0" summarize
 }
 
 #------------------------------------------------------------------------------
@@ -6595,9 +7177,20 @@ cmd_run() {
             IPERF_DURATION="$for_secs"
         fi
     fi
+    # The test timeout against the duration this run will use (IO-066).
+    if [ -n "$for_secs" ] && [ "$mode" != "rolling" ]; then
+        _check_test_timeout "run --for"
+    else
+        _check_test_timeout
+    fi
+    _check_mode run "$mode"
     _IPERF_ORCH_VERB=run cmd_all "$mode" ${pass[@]+"${pass[@]}"}
-    # A dry run has no results to summarise (IO-036).
-    [ "${IPERF_DRY_RUN:-0}" = "1" ] || cmd_results_summary
+    # A dry run has no results to summarise (IO-036), and ends with status
+    # 0 once it has shown its commands, as all's does.
+    [ "${IPERF_DRY_RUN:-0}" = "1" ] && return 0
+    cmd_results_summary || _step_failed results-summary
+    # Exit 1, naming each step that failed and its hosts (IO-045).
+    _steps_failed_since 0 run
 }
 
 #------------------------------------------------------------------------------
@@ -6672,18 +7265,43 @@ EOF
 cmd="${1:-}"
 shift || true
 
+# -h/--help, --help-advanced or --version after the command (IO-031): run
+# that instead of the command, so asking for help never acts on a host.
+if [ -n "$_HELP_REQ" ]; then
+    case "$cmd" in
+        help|help-advanced|version) ;;
+        *) cmd="$_HELP_REQ"; set -- ;;
+    esac
+fi
+
+# A number that fails its check stops every command but help, help-advanced,
+# version and the bare banner, which run whatever is set (IO-034). Checked
+# first, as when these checks ran before the dispatcher.
+case "$cmd" in
+    ""|help|-h|--help|help-advanced|--help-advanced|version|--version) ;;
+    # run checks the test timeout itself, against the duration run --for
+    # gives it (IO-066).
+    run) _validate_numbers ;;
+    *) _validate_numbers; _check_test_timeout ;;
+esac
+
 # A plan named explicitly (--plan / $IPERF_PLAN) that doesn't exist is an
-# error for every command except `gen`, which is how the file gets created.
-if [ -n "${_PLAN_MISSING:-}" ] && [ "$cmd" != "gen" ]; then
-    die "plan file not found: $_PLAN_MISSING (run '$PROG gen' to create it)"
+# error for every command except `gen`, which is how the file gets created,
+# and help, help-advanced, version and the banner (IO-034).
+if [ -n "${_PLAN_MISSING:-}" ]; then
+    case "$cmd" in
+        gen|""|help|-h|--help|help-advanced|--help-advanced|version|--version) ;;
+        *) die "plan file not found: $_PLAN_MISSING (run '$PROG gen' to create it)" ;;
+    esac
 fi
 
 # A plan nobody named, picked up because ./iperf_plan.conf exists, is said
 # out loud (shared_tools IO-005): it sets every setting, remote_dir= and
 # ssh_user= included, and a directory can hold someone else's plan. On
-# stderr, so output piped elsewhere is unchanged; --quiet hides it.
+# stderr, so output piped elsewhere is unchanged; --quiet hides it. (For
+# help and version IPERF_VERBOSITY is unchecked, hence the 2>/dev/null.)
 if [ "$_PLAN_EXPLICIT" = 0 ] && [ -n "$PLAN_FILE" ] && [ -f "$PLAN_FILE" ] \
-   && [ "${IPERF_VERBOSITY:-1}" -ge 1 ]; then
+   && [ "${IPERF_VERBOSITY:-1}" -ge 1 ] 2>/dev/null; then
     case "$cmd" in
         ""|help|-h|--help|help-advanced|--help-advanced|version|--version) ;;
         *) echo "[$(ts)] Using plan $(_plan_name) from the current directory (--plan FILE or IPERF_PLAN picks another)" >&2 ;;
@@ -6695,6 +7313,22 @@ fi
 case "$cmd" in
     ""|help|-h|--help|help-advanced|--help-advanced|version|--version) ;;
     *) _validate_values ;;
+esac
+case "$cmd" in
+    ""|help|-h|--help|help-advanced|--help-advanced|version|--version) ;;
+    *) _validate_overlay "$cmd" ;;
+esac
+
+# A command that takes no arguments refuses any it is given (IO-035), before
+# it contacts a host or writes a file: `stop-servers node03` stopped the
+# daemon on every host, and a global flag misspelt after the command was
+# dropped unseen. help, help-advanced and version run whatever follows them.
+case "$cmd" in
+    summarize|stop|hints|check-iperf|check-servers|start-servers|\
+    create-scripts|distribute-scripts|collect-results|stop-servers|\
+    parse-csv|parse-cpu|make-pivot|make-heatmap|process|doctor|\
+    results-summary|export-overlay)
+        [ $# -eq 0 ] || die "$cmd: unknown argument: $1 ($cmd takes no arguments)" ;;
 esac
 
 case "$cmd" in

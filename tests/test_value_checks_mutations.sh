@@ -50,6 +50,33 @@ MUTATIONS=$(cat <<'TABLE'
 ### test_gen_refuses_to_write_a_plan_with_a_bad_host
 ---     _validate_server_list\n\n    # If the input is already a grid
 +++ \n    # If the input is already a grid
+### test_overlay_values_are_refused_at_startup
+---     *) _validate_overlay "$cmd" ;;
++++     *) ;;
+### test_overlay_values_are_refused_at_startup
+---         || _validate_uint "IPERF_OVERLAY_WINDOW / --overlay-window" "$IPERF_OVERLAY_WINDOW" 0
++++         || :
+### test_overlay_values_are_refused_at_startup
+---         || _validate_uint "IPERF_OVERLAY_LINE_RATE / --overlay-line-rate" "$IPERF_OVERLAY_LINE_RATE" 1
++++         || :
+### test_overlay_values_are_refused_at_startup
+---         ''|tsv|ndjson) ;;
++++         *) ;;
+### test_overlay_values_are_refused_at_startup
+---     run="${run%"${run##*[![:space:]]}"}"
++++     run=""
+### test_overlay_values_are_refused_at_startup
+---        && { [ "$IPERF_OVERLAY" = "1" ] || [ "${1:-}" = "export-overlay" ]; }; then
++++        && false; then
+### test_overlay_values_are_refused_at_startup
+---        && { [ "$IPERF_OVERLAY" = "1" ] || [ "${1:-}" = "export-overlay" ]; }; then
++++        ; then
+### test_a_run_with_a_bad_overlay_value_contacts_no_host
+---     *) _validate_overlay "$cmd" ;;
++++     *) ;;
+### test_ordinary_values_are_still_accepted
+---         ''|tsv|ndjson) ;;
++++         ''|tsv) ;;
 ### test_ordinary_values_are_still_accepted
 ---     case "$h" in ''|*[!A-Za-z0-9._:%-]*) return 1 ;; esac
 +++     case "$h" in ''|*[!A-Za-z0-9._:-]*) return 1 ;; esac

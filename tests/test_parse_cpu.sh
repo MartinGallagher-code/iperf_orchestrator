@@ -123,6 +123,67 @@ test_parse_cpu_proc_stat_fallback() {
     esac
 }
 
+# A sequential-pair host samples its CPU once per round and keeps every
+# round in one log (IO-054): two mpstat runs one after the other, each
+# with its own banner and Average block. The second run's peak counts.
+test_parse_cpu_reads_every_mpstat_run_in_a_log() {
+    local rd; rd=$(prep_results_dir)
+    local log="$rd/cpu_host-a_${IPERF_RUN_ID}.log"
+    write_mpstat_log "$log"
+    cat >> "$log" <<'EOF2'
+# host=host-a
+Linux 5.15.0-100-generic (host-a)   01/01/2026  _x86_64_    (4 CPU)
+
+12:01:00     CPU    %usr   %nice    %sys %iowait    %irq   %soft  %steal  %guest  %gnice   %idle
+12:01:01     all   20.00    0.00   10.00    0.00    0.00   20.00    0.00    0.00    0.00   50.00
+12:01:01       0   10.00    0.00    5.00    0.00    0.00    5.00    0.00    0.00    0.00   80.00
+12:01:01       1   10.00    0.00    5.00    0.00    0.00    5.00    0.00    0.00    0.00   80.00
+12:01:01       2   50.00    0.00   25.00    0.00    0.00   60.00    0.00    0.00    0.00    5.00
+12:01:01       3   10.00    0.00    5.00    0.00    0.00   10.00    0.00    0.00    0.00   75.00
+
+Average:     CPU    %usr   %nice    %sys %iowait    %irq   %soft  %steal  %guest  %gnice   %idle
+Average:     all   20.00    0.00   10.00    0.00    0.00   20.00    0.00    0.00    0.00   50.00
+EOF2
+    run_orch parse-cpu
+    assert_status 0 "$RUN_RC" || return 1
+    local csv="$rd/cpu_summary.csv" v
+    v=$(cpu_cell "$csv" host-a peak_softirq_pct);  assert_eq "60.0" "$v" "the second run's %soft peak" || return 1
+    v=$(cpu_cell "$csv" host-a peak_softirq_cpu);  assert_eq "2" "$v" "the second run's peak core" || return 1
+    # peak_total = 100 - 50 (second run); mean over all three samples:
+    # (17 + 45 + 50) / 3 = 37.33.
+    v=$(cpu_cell "$csv" host-a peak_total_pct);    assert_eq "50.0" "$v" "peak_total over both runs" || return 1
+    v=$(cpu_cell "$csv" host-a mean_total_pct);    assert_eq "37.33" "$v" "mean_total over both runs" || return 1
+    v=$(cpu_cell "$csv" host-a peak_idle_floor_pct); assert_eq "5.0" "$v" "idle floor over both runs" || return 1
+}
+
+# The /proc/stat fallback in the same case: deltas are taken within each
+# sampling run, never across the gap between two rounds, which here would
+# read as 100% busy (IO-054).
+test_parse_cpu_proc_stat_fallback_skips_the_gap_between_runs() {
+    local rd; rd=$(prep_results_dir)
+    cat > "$rd/cpu_host-b_${IPERF_RUN_ID}.log" <<'EOF2'
+# host=host-b
+# fallback=proc_stat host=host-b samples=2
+2026-01-01 12:00:00
+cpu  100 0 0 100 0 0 0 0 0 0
+2026-01-01 12:00:01
+cpu  110 0 0 190 0 0 0 0 0 0
+# host=host-b
+# fallback=proc_stat host=host-b samples=2
+2026-01-01 12:01:00
+cpu  900 0 0 190 0 0 0 0 0 0
+2026-01-01 12:01:01
+cpu  920 0 0 270 0 0 0 0 0 0
+EOF2
+    run_orch parse-cpu
+    assert_status 0 "$RUN_RC" || return 1
+    local csv="$rd/cpu_summary.csv" v
+    # Run 1: 10 busy of 100 = 10%; run 2: 20 of 100 = 20%. The gap
+    # (800 busy, 0 idle) would be 100%.
+    v=$(cpu_cell "$csv" host-b peak_total_pct);  assert_eq "20.0" "$v" "peak_total without the gap" || return 1
+    v=$(cpu_cell "$csv" host-b mean_total_pct);  assert_eq "15.0" "$v" "mean_total without the gap" || return 1
+}
+
 test_parse_cpu_handles_both_kinds_in_one_run() {
     local rd; rd=$(prep_results_dir)
     write_mpstat_log    "$rd/cpu_host-a_${IPERF_RUN_ID}.log"
@@ -175,6 +236,8 @@ test_parse_cpu_prints_ranked_table() {
 run_test test_parse_cpu_no_logs_is_warning_not_failure
 run_test test_parse_cpu_mpstat_summary_values
 run_test test_parse_cpu_proc_stat_fallback
+run_test test_parse_cpu_reads_every_mpstat_run_in_a_log
+run_test test_parse_cpu_proc_stat_fallback_skips_the_gap_between_runs
 run_test test_parse_cpu_handles_both_kinds_in_one_run
 run_test test_parse_cpu_garbage_input_marks_parse_error
 run_test test_parse_cpu_writes_summary_csv

@@ -28,13 +28,13 @@ test_flag_requiring_value_with_no_value() {
 }
 
 test_jobs_must_be_positive_integer() {
-    run_orch --ssh-jobs notanumber help-advanced
+    run_orch --ssh-jobs notanumber hints
     assert_status 2 "$RUN_RC" "non-integer --ssh-jobs should exit 2" || return 1
     assert_contains "$RUN_OUT" "integer" "error message should explain integer requirement" || return 1
 }
 
 test_jobs_zero_is_rejected() {
-    run_orch --ssh-jobs 0 help-advanced
+    run_orch --ssh-jobs 0 hints
     assert_status 2 "$RUN_RC" "zero --ssh-jobs should be rejected" || return 1
     assert_contains "$RUN_OUT" ">= 1" "should require >= 1" || return 1
 }
@@ -42,7 +42,7 @@ test_jobs_zero_is_rejected() {
 test_jobs_negative_is_rejected() {
     # The integer validator only accepts digits, so -1 is parsed as
     # non-integer (the leading '-' fails the digit-only check).
-    run_orch --ssh-jobs -1 help-advanced
+    run_orch --ssh-jobs -1 hints
     assert_status 2 "$RUN_RC" "negative --ssh-jobs should be rejected" || return 1
 }
 

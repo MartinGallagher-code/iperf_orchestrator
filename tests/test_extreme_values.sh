@@ -172,30 +172,30 @@ test_parallel_hosts_with_jobs_equal_one_serializes() {
 # ---- Port range boundaries ---------------------------------------------
 
 test_port_lower_bound_one_accepted() {
-    run_orch --port=1 help
+    run_orch --port=1 hints
     assert_status 0 "$RUN_RC" "port=1 should be accepted" || return 1
 }
 
 test_port_upper_bound_65535_accepted() {
-    run_orch --port=65535 help
+    run_orch --port=65535 hints
     assert_status 0 "$RUN_RC" "port=65535 should be accepted" || return 1
 }
 
 test_port_above_upper_bound_rejected() {
-    run_orch --port=65536 help
+    run_orch --port=65536 hints
     assert_status 2 "$RUN_RC" "port=65536 should be rejected" || return 1
 }
 
 # ---- Duration boundaries ----------------------------------------------
 
 test_duration_one_accepted() {
-    run_orch --duration=1 help
+    run_orch --duration=1 hints
     assert_status 0 "$RUN_RC" || return 1
 }
 
 test_large_duration_accepted() {
     # 24-hour duration is unusual but valid.
-    run_orch --duration=86400 help
+    run_orch --duration=86400 hints
     assert_status 0 "$RUN_RC" || return 1
 }
 

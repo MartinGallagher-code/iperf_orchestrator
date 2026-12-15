@@ -24,7 +24,7 @@ MUTATIONS=$(cat <<'TABLE'
 --- if [ "$_PLAN_EXPLICIT" = 0 ] && [ -n "$PLAN_FILE" ]
 +++ if true && [ -n "$PLAN_FILE" ]
 ### test_quiet_hides_the_announcement
----    && [ "${IPERF_VERBOSITY:-1}" -ge 1 ]; then
+---    && [ "${IPERF_VERBOSITY:-1}" -ge 1 ] 2>/dev/null; then
 +++    && true; then
 ### test_clean_names_the_plan_it_would_delete_from
 --- (only if it holds nothing but the files this tool writes)$(_plan_origin)"

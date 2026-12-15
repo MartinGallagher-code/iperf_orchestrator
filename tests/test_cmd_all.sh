@@ -157,6 +157,29 @@ test_cmd_all_runs_full_pipeline() {
     [ -f "$rd/cpu_summary.csv" ]     || { echo "missing cpu_summary.csv"; return 1; }
     [ -f "$rd/iperf_pivot.txt" ]     || { echo "missing iperf_pivot.txt"; return 1; }
     [ -f "$rd/.run_mode" ]           || { echo "missing .run_mode marker"; return 1; }
+    # The banner names --keep-going, which was given (IO-032).
+    assert_contains "$RUN_OUT" "=== Running full pipeline (run-tests mode: parallel, --keep-going)" || return 1
+}
+
+# Without --keep-going the banner must not say it (IO-032): 2.13.2's
+# ${keep_going:+...} expanded for 0 as for 1, so every run's banner, and
+# the orchestrator.log that keeps it, claimed --keep-going. Every host is
+# unreachable so the run stops at the first failed step, after the banner,
+# and a python that passes doctor stands in for numpy and matplotlib.
+test_cmd_all_banner_names_keep_going_only_when_given() {
+    install_fake_ssh
+    write_server_list alpha bravo >/dev/null
+    printf 'alpha\nbravo\n' > "$FAKE_BIN/unreachable"
+    printf '#!/bin/sh\nexit 0\n' > "$FAKE_BIN/python-ok"
+    chmod +x "$FAKE_BIN/python-ok"
+    run_with_fakes --python "$FAKE_BIN/python-ok" --start-delay=0 --duration=1 all
+    assert_ne 0 "$RUN_RC" "all should stop at the unreachable hosts" || return 1
+    assert_contains "$RUN_OUT" "=== Running full pipeline (run-tests mode: parallel)  ===" || return 1
+    assert_not_contains "$RUN_OUT" "--keep-going)" "the banner must not claim --keep-going" || return 1
+    local log; log="$(run_dir)/logs/orchestrator.log"
+    assert_file_exists "$log" || return 1
+    assert_not_contains "$(grep 'Running full pipeline' "$log")" "--keep-going" \
+        "orchestrator.log must not claim --keep-going" || return 1
 }
 
 test_cmd_all_produces_results_csv_and_pivot() {
@@ -227,12 +250,98 @@ test_cmd_all_prints_pivot_table_at_end() {
         || return 1
 }
 
+# ---- A run that stops on an error stops its daemons (IO-024) --------------
+#
+# These use the sandbox ssh (test_helper.bash): its daemons are real
+# processes, listed in $SANDBOX_ROOT/daemons/<host> while they run. Every
+# one failed on 2.13.2, where the daemons that had started stayed up.
+
+# How many sandbox daemons are still running, on every host.
+sandbox_daemons_left() { cat "$SANDBOX_ROOT"/daemons/* 2>/dev/null | grep -c .; }
+
+# all_stops_its_daemons STATUS: the run exited STATUS, said it was stopping
+# the daemons, left none running, and check-servers agrees.
+all_stops_its_daemons() {
+    local want="$1" out="$RUN_OUT"
+    assert_eq 0 "$(sandbox_daemons_left)" "sandbox daemons still running" || return 1
+    assert_status "$want" "$RUN_RC" "exit status: $out" || return 1
+    assert_contains "$out" "stopping this run and the iperf servers on all hosts before exiting" || return 1
+    run_with_fakes check-servers
+    assert_not_contains "$RUN_OUT" "RUNNING" "check-servers after the stop" || return 1
+}
+
+# Without --keep-going doctor must pass to get this far: skip where the
+# Python stack is missing (the Python 3.6 job).
+test_all_stopped_at_the_start_servers_gate_stops_its_daemons() {
+    if ! python3 -c 'import numpy, matplotlib' 2>/dev/null; then
+        echo "    SKIP test_all_stopped_at_the_start_servers_gate_stops_its_daemons: no numpy/matplotlib"
+        return 0
+    fi
+    install_sandbox_ssh
+    write_server_list h1 h2 h3 >/dev/null
+    # h2 has someone else's iperf on the port, which check-iperf and
+    # check-servers cannot see; h1's and h3's daemons start. (A host that
+    # cannot be reached stops all at check-iperf now, before any daemon
+    # starts: IO-020.)
+    sandbox_foreign_daemon h2 5001
+    run_with_fakes --start-delay 0 --duration 1 all
+    rm -f "$SANDBOX_ROOT/daemons/h2"     # the foreign one is not the tool's
+    assert_contains "$RUN_OUT" "start-servers had 1 failure(s); aborting" || return 1
+    all_stops_its_daemons 1 || return 1
+}
+
+# --keep-going goes past start-servers, but not past the --bind check: a
+# pattern only h1 matches. h1's daemon (--server-bind follows --bind) is up.
+test_all_stopped_by_the_bind_check_stops_its_daemons_with_keep_going() {
+    install_sandbox_ssh
+    write_server_list h1 h2 h3 >/dev/null
+    local n; n=$(printf '%s' h1 | cksum | awk '{print ($1 % 250) + 1}')
+    run_with_fakes --start-delay 0 --duration 1 --bind "10.99.0.$n/" all --keep-going
+    assert_contains "$RUN_OUT" "no interface matched on host(s): h2 h3" || return 1
+    all_stops_its_daemons 1 || return 1
+}
+
+# A step of the analysis that cannot go on at all, after every test:
+# parse-csv with no Python to run it (doctor's complaint is passed over
+# with --keep-going). Every value is refused at startup now, before any
+# daemon starts (IO-037), so this is how a run ends in the analysis.
+test_all_stopped_in_process_stops_its_daemons() {
+    install_sandbox_ssh
+    write_server_list h1 h2 >/dev/null
+    run_with_fakes --start-delay 0 --duration 1 --python "$TEST_TMPDIR/no-such-python3" all --keep-going
+    assert_contains "$RUN_OUT" "no-such-python3 not found" || return 1
+    assert_contains "$RUN_OUT" "Parsing iperf2 CSV logs" || return 1
+    all_stops_its_daemons 1 || return 1
+}
+
+# --single-server is checked before any host is contacted: a mode it does
+# not apply to, or a host that is not in the list, starts nothing.
+test_run_refuses_a_single_server_it_cannot_use_before_any_host() {
+    install_fake_ssh
+    write_server_list h1 h2 h3 >/dev/null
+    local args
+    for args in "--single-server h2 run" "--single-server nohost run sequential-host" \
+                "--single-server h2 all parallel" "--single-server nohost start sequential-host"; do
+        : > "$FAKE_SSH_LOG"
+        # shellcheck disable=SC2086
+        run_with_fakes $args
+        assert_status 1 "$RUN_RC" "($args)" || return 1
+        assert_contains "$RUN_OUT" "--single-server" "($args)" || return 1
+        [ ! -s "$FAKE_SSH_LOG" ] || { echo "($args) contacted a host:" >&2; cat "$FAKE_SSH_LOG" >&2; return 1; }
+    done
+}
+
 run_test test_cmd_all_runs_full_pipeline
+run_test test_cmd_all_banner_names_keep_going_only_when_given
 run_test test_cmd_all_produces_results_csv_and_pivot
 run_test test_cmd_all_default_mode_is_parallel
 run_test test_cmd_all_accepts_alternate_mode
 run_test test_cmd_all_dies_when_no_server_list
 run_test test_cmd_all_lists_results_at_end
 run_test test_cmd_all_prints_pivot_table_at_end
+run_test test_all_stopped_at_the_start_servers_gate_stops_its_daemons
+run_test test_all_stopped_by_the_bind_check_stops_its_daemons_with_keep_going
+run_test test_all_stopped_in_process_stops_its_daemons
+run_test test_run_refuses_a_single_server_it_cannot_use_before_any_host
 
 report_tests

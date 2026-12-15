@@ -26,8 +26,8 @@ MUTATIONS=$(cat <<'TABLE'
 ---     g="_iod=$(_shq "$d"); _ioshared=
 +++     g="_iod='$d'; _ioshared=
 ### test_server_bind_quote_reaches_host_literally
---- BIND_RAW=$(_shq "$IPERF_SERVER_BIND")
-+++ BIND_RAW='$IPERF_SERVER_BIND'
+--- BIND_RAW=$(_shq "$(_server_bind_pattern)")
++++ BIND_RAW='$(_server_bind_pattern)'
 ### test_bind_quote_reaches_host_literally_in_peer_probe
 ---                 BIND_RAW=$(_shq "$pattern")
 +++                 BIND_RAW='$pattern'
@@ -95,8 +95,8 @@ MUTATIONS=$(cat <<'TABLE'
 ---         _sqin_to rd "$REMOTE_DIR"
 +++         rd=$REMOTE_DIR
 ### test_no_fleet_command_runs_a_hostile_value
---- $(_shq "$script") $start_time$arg" > "$hostlog" 2>&1 &
-+++ '$script' $start_time$arg" > "$hostlog" 2>&1 &
+--- $(_shq "$script") $start_time$arg" >> "$hostlog" 2>&1 &
++++ '$script' $start_time$arg" >> "$hostlog" 2>&1 &
 ### test_ssh_destination_follows_double_dash
 ---     ssh $SSH_BATCH_OPTS -- "$SSH_USER@$(_ssh_host "$host")" "$@"
 +++     ssh $SSH_BATCH_OPTS "$SSH_USER@$(_ssh_host "$host")" "$@"
@@ -178,6 +178,12 @@ MUTATIONS=$(cat <<'TABLE'
 ### test_sigterm_during_collect_in_all_still_stops_daemons
 ---     [ "$own_trap" = 1 ] && trap - INT TERM
 +++     trap - INT TERM
+### test_sigterm_while_start_starts_the_daemons_stops_them
+--- trap '_orchestrator_signal_cleanup' INT TERM   # before start-servers
++++ :
+### test_second_sigterm_does_not_cut_the_stop_short
+---     trap '_orchestrator_signal_again' INT TERM
++++     trap - INT TERM
 ### test_dry_run_shows_the_real_transport
 ---     local sh; sh=$(_scp_host "$host")
 +++     local sh; sh=$host
@@ -185,8 +191,8 @@ MUTATIONS=$(cat <<'TABLE'
 --- if [ -n \"\$_iobad\" ]; then echo
 +++ if false; then echo
 ### test_run_tests_refuses_a_script_in_a_writable_remote_dir
---- "$(_remote_dir_guard "$src")$(_shq
-+++ "$(_shq
+--- ; $(_remote_dir_guard "$src")$(_shq
++++ ; $(_shq
 ### test_start_servers_refuses_a_world_writable_remote_dir
 --- $(_remote_dir_guard "$host" create)cd -- \"\$_iod\"
 +++ _iod=$(_shq "$REMOTE_DIR"); mkdir -p -- \"\$_iod\"; cd -- \"\$_iod\"
@@ -226,6 +232,9 @@ MUTATIONS=$(cat <<'TABLE'
 ### test_dir_holding_a_file_the_tool_did_not_write_is_refused
 ---     s+="if [ -n \"\$_ioforeign\" ]; then
 +++     s+="if false; then
+### test_cleanup_failure_still_prints_the_report_then_exits_1
+---     analysed=1
++++     :
 ### test_clean_without_yes_is_refused_off_a_terminal
 ---             die "clean will $what. Pass --yes to confirm (on a terminal it asks instead)."
 +++             :
@@ -236,8 +245,8 @@ MUTATIONS=$(cat <<'TABLE'
 --- case \"\$_ios\" in ''|*[!0-9]*) continue ;; esac; 
 +++ 
 ### test_distribute_leaves_a_longer_run_ids_files_alone
---- rm -f --$statuses );
-+++ rm -f -- iperf_run_*_$(_bare "$RUN_ID").status );
+--- rm -f --$statuses$cpus );
++++ rm -f -- iperf_run_*_$(_bare "$RUN_ID").status$cpus );
 ### test_collect_takes_only_this_runs_logs
 --- [ -f \"\$_iof\" ] && _iorunlog \"\$_iof\" && printf
 +++ [ -f \"\$_iof\" ] && printf
@@ -268,6 +277,15 @@ MUTATIONS=$(cat <<'TABLE'
 ### test_finished_run_leaves_no_sid_file_and_clean_removes_one
 ---     *) echo "\$_sid" > "\$SID_FILE" && trap 'rm -f "\$SID_FILE"' EXIT ;;
 +++     *) echo "\$_sid" > "\$SID_FILE" ;;
+### test_parallel_round_opens_its_sessions_ssh_jobs_at_a_time
+---         _opening_wait "$IPERF_SSH_JOBS"
++++         :
+### test_rolling_opens_its_sessions_ssh_jobs_at_a_time
+---         _opening_wait "$IPERF_SSH_JOBS"
++++         :
+### test_round_that_opens_past_its_start_says_so
+--- [ "$late" -gt 0 ] && warn
++++ [ "$late" -gt 0 ] && :
 TABLE
 )
 export MUTATIONS
@@ -341,6 +359,12 @@ while IFS= read -r t; do
         test_stop_run_stops_the_runs_own_session)
             # Likewise without procps or setsid (IO-007), or timeout.
             { command -v pgrep && command -v pkill && command -v setsid && command -v timeout; } >/dev/null || skip=1 ;;
+        test_second_sigterm_does_not_cut_the_stop_short)
+            # Likewise without procps or setsid.
+            { command -v pgrep && command -v pkill && command -v setsid; } >/dev/null || skip=1 ;;
+        test_cleanup_failure_still_prints_the_report_then_exits_1)
+            # Likewise without numpy and matplotlib (the Python 3.6 job).
+            python3 -c 'import numpy, matplotlib' 2>/dev/null || skip=1 ;;
         test_backtick_in_a_gbk_locale_stays_literal)
             # Likewise without a GBK locale to build.
             { command -v localedef && [ -e /usr/share/i18n/charmaps/GBK.gz ] \

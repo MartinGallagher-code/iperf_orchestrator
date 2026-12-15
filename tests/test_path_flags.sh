@@ -73,6 +73,89 @@ test_read_command_dies_without_runs() {
     assert_contains "$RUN_OUT" "no results found" || return 1
 }
 
+# A stand-in date whose run-id clock stands still, so every run "starts"
+# in the same second; any other format goes to the real date.
+_same_second_date() {
+    local real; real=$(command -v date)
+    cat > "$FAKE_BIN/date" <<EOF
+#!/usr/bin/env bash
+[ "\${1:-}" = '+%Y-%m-%d_%H-%M-%S' ] && { echo 2026-12-15_20-10-43; exit 0; }
+exec $(printf '%q' "$real") "\$@"
+EOF
+    chmod +x "$FAKE_BIN/date"
+}
+
+test_two_runs_in_the_same_second_get_their_own_directories() {
+    # IO-078: the second create-scripts used to write into the first's run.
+    install_fake_ssh
+    _same_second_date
+    unset IPERF_RUN_ID
+    printf 'a1\na2\na3\n' > "$TEST_TMPDIR/one.txt"
+    printf 'b1\nb2\n' > "$TEST_TMPDIR/two.txt"
+    PATH="$FAKE_BIN:$PATH" run_orch --servers "$TEST_TMPDIR/one.txt" create-scripts >/dev/null
+    assert_status 0 "$RUN_RC" || return 1
+    PATH="$FAKE_BIN:$PATH" run_orch --servers "$TEST_TMPDIR/two.txt" create-scripts >/dev/null
+    assert_status 0 "$RUN_RC" || return 1
+    local t=2026-12-15_20-10-43
+    assert_eq "run_a1_$t.sh run_a2_$t.sh run_a3_$t.sh" \
+        "$(cd "$RESULTS_BASE/$t/scripts" && echo *)" "the first run's scripts" || return 1
+    assert_eq "run_b1_${t}_2.sh run_b2_${t}_2.sh" \
+        "$(cd "$RESULTS_BASE/${t}_2/scripts" && echo *)" "the second run's scripts" || return 1
+    assert_eq "${t}_2" "$(readlink "$RESULTS_BASE/latest")" "latest should point at the second run" || return 1
+    PATH="$FAKE_BIN:$PATH" run_orch --servers "$TEST_TMPDIR/two.txt" status
+    assert_contains "$RUN_OUT" "  ${t}_2  <- latest" "status lists the second run as the latest" || return 1
+}
+
+test_runs_started_together_each_claim_a_directory() {
+    install_fake_ssh
+    _same_second_date
+    unset IPERF_RUN_ID
+    local i pids=()
+    for i in 1 2 3 4; do
+        printf 'h%sa\nh%sb\n' "$i" "$i" > "$TEST_TMPDIR/s$i.txt"
+        PATH="$FAKE_BIN:$PATH" bash "$ORCH" --servers "$TEST_TMPDIR/s$i.txt" create-scripts \
+            > "$TEST_TMPDIR/out$i" 2>&1 &
+        pids+=("$!")
+    done
+    for i in "${pids[@]}"; do wait "$i" || { echo "a create-scripts failed" >&2; cat "$TEST_TMPDIR"/out* >&2; return 1; }; done
+    local t=2026-12-15_20-10-43 d n
+    for d in "$t" "${t}_2" "${t}_3" "${t}_4"; do
+        [ -d "$RESULTS_BASE/$d/scripts" ] || { echo "missing run directory $d" >&2; ls "$RESULTS_BASE" >&2; return 1; }
+        # Each directory holds one command's two scripts, nothing more.
+        n=$(cd "$RESULTS_BASE/$d/scripts" && ls | sed 's/^run_\(h[0-9]\)[ab]_.*/\1/' | sort -u | wc -l)
+        assert_eq "1 2" "$n $(ls "$RESULTS_BASE/$d/scripts" | wc -l)" "$d should hold one run's scripts" || return 1
+    done
+}
+
+test_an_explicit_run_id_that_exists_is_used_as_is() {
+    # Only the generated run id moves on to a free name: --run-id and
+    # IPERF_RUN_ID still address the run they name.
+    install_fake_ssh
+    write_server_list a b >/dev/null
+    mkdir -p "$RESULTS_BASE/myrun" "$RESULTS_BASE/test-run"
+    PATH="$FAKE_BIN:$PATH" run_orch --run-id myrun create-scripts >/dev/null
+    assert_status 0 "$RUN_RC" || return 1
+    [ -f "$RESULTS_BASE/myrun/scripts/run_a_myrun.sh" ] || { echo "scripts not in myrun" >&2; return 1; }
+    PATH="$FAKE_BIN:$PATH" run_orch create-scripts >/dev/null
+    assert_status 0 "$RUN_RC" || return 1
+    [ -f "$RESULTS_BASE/test-run/scripts/run_a_test-run.sh" ] || { echo "scripts not in test-run" >&2; return 1; }
+    assert_eq "latest myrun test-run" "$(cd "$RESULTS_BASE" && echo *)" "no suffixed run directory" || return 1
+}
+
+# A dry run with no run id claims no directory under RESULTS_BASE: the run
+# id it shows is the timestamp, and its files go to a temporary directory
+# (IO-036, kept when IO-078 began claiming the generated run id).
+test_a_dry_run_claims_no_run_directory() {
+    install_fake_ssh
+    _same_second_date
+    unset IPERF_RUN_ID
+    write_server_list a b >/dev/null
+    TMPDIR="$TEST_TMPDIR" PATH="$FAKE_BIN:$PATH" run_orch --dry-run create-scripts
+    assert_status 0 "$RUN_RC" "--dry-run create-scripts: $RUN_OUT" || return 1
+    assert_contains "$RUN_OUT" "Run ID: 2026-12-15_20-10-43" || return 1
+    assert_eq "" "$(ls -A "$RESULTS_BASE" 2>/dev/null)" "nothing under RESULTS_BASE" || return 1
+}
+
 # ---- --remote-dir --------------------------------------------------------
 
 test_remote_dir_propagates_to_generated_scripts() {
@@ -177,6 +260,10 @@ run_test test_output_flag_default_results_dir_no_state_in_home
 run_test test_run_id_resolves_existing_run_for_read_commands
 run_test test_read_command_uses_latest_when_no_run_id
 run_test test_read_command_dies_without_runs
+run_test test_two_runs_in_the_same_second_get_their_own_directories
+run_test test_runs_started_together_each_claim_a_directory
+run_test test_an_explicit_run_id_that_exists_is_used_as_is
+run_test test_a_dry_run_claims_no_run_directory
 run_test test_remote_dir_propagates_to_generated_scripts
 run_test test_ssh_user_propagates_to_ssh_invocations
 run_test test_python_flag_uses_alternate_interpreter
