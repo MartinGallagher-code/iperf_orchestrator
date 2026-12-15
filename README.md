@@ -593,7 +593,8 @@ http://localhost:8000/?layout=floor.dc&results=iperf_overlay.tsv
 | `iperf_gbytes` | host | total data carried; bytes add over time, so this is exact in every mode |
 | `iperf_line_util` | direction | throughput as a % of the NIC's line rate (with `--overlay-line-rate`) |
 | `iperf_achieved` | direction | throughput as a % of what `-b` asked iperf2 to send: the rate read by iperf2's own suffix rule (`1000M` is 1048.576 Mb/s) times the test's streams |
-| `iperf_rel_median` | direction | that direction against the run's own median, in % |
+| `iperf_rel_median` | direction | that direction against the run's own median, in %, credited to the sender |
+| `iperf_rel_median_in` | direction | the same score credited to the receiver, so a host that is slow to receive shows too |
 | `iperf_asymmetry` | pair | the gap between a pair's two directions, in % of the faster one |
 | `iperf_status` | direction | `OK`, or `FAIL` (with the status, error text and log to open) |
 | `iperf_fail_kind` | direction | the failures only, coloured by why (`NO_SUMMARY`, `DIRECTION_MISSING`, …) |
@@ -618,7 +619,14 @@ things the raw Mb/s cannot:
   and a `min` aggregation paints the whole floor red while hiding the host that
   is actually slow. The median distinguishes "I am slow" (all my directions
   are) from "I have a slow peer" (one is). Switch it to `min` in the viewer
-  when you do want the worst link anywhere.
+  when you do want the worst link anywhere. It is credited to the sender, as
+  `iperf_mbps_out` is, so it finds a host that is slow to *send*. A host that
+  is slow to *receive* still sends at full speed and reads about 100% here,
+  while its slow directions land on its peers, one each, where their medians
+  hide them. **`iperf_rel_median_in`** is the same score credited to the
+  receiver, as `iperf_mbps_in` is, with the same palette, range and `median`;
+  that is where such a host shows, and the two together say which side of a
+  host is slow.
 - **`iperf_asymmetry`** is the shape a duplex mismatch, a one-way policer or a
   congested return path makes — a pair whose two directions disagree. It is
   credited to both ends (either NIC can be the cause) and aggregates with

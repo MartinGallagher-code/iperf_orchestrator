@@ -1696,7 +1696,10 @@ ANALYSIS:
                              throughput  iperf_mbps_out / _in per direction,
                                          iperf_mbps_duplex per host
                              relative    iperf_rel_median (each direction vs
-                                         the run's own median) and
+                                         the run's own median, credited to
+                                         the sender), iperf_rel_median_in
+                                         (the same, credited to the
+                                         receiver) and
                                          iperf_asymmetry (the gap between a
                                          pair's two directions)
                              reliability iperf_status OK/FAIL and
@@ -4549,6 +4552,8 @@ cmd_doctor() {
 #
 #   iperf_rel_median  each direction against the run's own median, so a bad
 #                     link stands out whatever the fabric's absolute speed is
+#                     (credited to the sender; iperf_rel_median_in credits
+#                     the receiver, so a host slow to receive shows too)
 #   iperf_asymmetry   the gap between a pair's two directions -- the shape a
 #                     duplex mismatch or one-way congestion makes
 #   iperf_ok_pct      how much of a host's mesh actually measured, so a host
@@ -4676,7 +4681,7 @@ bandwidth   = sys.argv[19].strip()
 # on an element's slice when several overlays are shown at once.
 ORDER = [
     "mbps_out", "mbps_in", "mbps_duplex", "gbytes",
-    "line_util", "rel_median", "asymmetry",
+    "line_util", "rel_median", "rel_median_in", "asymmetry",
     "achieved", "state", "status", "fail_kind", "ok_pct", "peers",
     "coverage", "tests",
     "cpu_peak", "cpu_mean", "cpu_softirq",
@@ -4714,15 +4719,24 @@ TESTS = {
     # every host talks to the slow host, so every host's *worst* direction is
     # the one to it -- aggregating with min paints the whole floor red and
     # leaves the sick host indistinguishable from its neighbours. A host that
-    # is itself slow has all of its directions slow, so its median drops while
-    # a healthy host with one bad peer stays near 100%. That is the difference
-    # between "I am slow" and "I have a slow peer", which is the question this
-    # overlay exists to answer. (Switch it to min in the viewer when you do
-    # want the worst link anywhere.)
+    # is itself slow to send has all of its directions slow, so its median
+    # drops while a healthy host with one bad peer stays near 100%. That is the
+    # difference between "I am slow" and "I have a slow peer", which is the
+    # question this overlay exists to answer. (Switch it to min in the viewer
+    # when you do want the worst link anywhere.)
+    #
+    # Credited to the sender only. A host that is slow to *receive* sends at
+    # full speed, so it reads ~100% here and its slow directions land on its
+    # peers, one each, where the median hides them -- rel_median_in is the
+    # same score credited to the receiver, which is where that host shows.
     "rel_median": [
         ("unit", "%"), ("higher", "good"), ("palette", "rdbu"),
         ("min", "0"), ("max", "200"), ("agg", "median"), ("decimals", "0"),
-        ("short", "REL"), ("label", "Throughput vs run median")],
+        ("short", "REL"), ("label", "Sent throughput vs run median")],
+    "rel_median_in": [
+        ("unit", "%"), ("higher", "good"), ("palette", "rdbu"),
+        ("min", "0"), ("max", "200"), ("agg", "median"), ("decimals", "0"),
+        ("short", "RELIN"), ("label", "Received throughput vs run median")],
     # agg=max so a collapsed rack shows its most lopsided pair, not an
     # average that hides it.
     "asymmetry": [
@@ -5167,6 +5181,9 @@ for row in rows:
     if run_median:
         emit("rel_median", row["source"],
              trim(row["mbps"] / run_median * 100.0), extras[:1])
+        emit("rel_median_in", row["target"],
+             trim(row["mbps"] / run_median * 100.0),
+             ["peer=" + target_for(row["source"])])
     if line_rate:
         emit("line_util", row["source"],
              trim(row["mbps"] / line_rate * 100.0), extras[:1])

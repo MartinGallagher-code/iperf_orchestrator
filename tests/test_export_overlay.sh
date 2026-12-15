@@ -235,6 +235,40 @@ test_export_overlay_scores_each_direction_against_the_run_median() {
     assert_eq "90.91" "$slow" "the slow one reads below it" || return 1
 }
 
+# h3 receives at half speed and sends at full speed: every direction into it
+# is 500, every other one 1000, so the run's median is 1000.
+test_export_overlay_scores_what_a_host_receives_against_the_run_median() {
+    local run_dir; run_dir="$(RUN_DIR)"
+    mkdir -p "$run_dir"
+    ln -sfn "$IPERF_RUN_ID" "$RESULTS_BASE/latest"
+    cat > "$run_dir/iperf_results.csv" <<'CSV'
+timestamp,source,target,status,protocol,duration_s,parallel_streams,bind_iface,bind_ip,bytes_transferred,bps,mbps,src_port,dst_port,pair_a,pair_b,filename,error,test_start
+20260101120000,h1,h2,OK,TCP,10,1,,,,,1000.0,54321,5001,h1,h2,h1_to_h2.log,,1767268800
+20260101120000,h2,h1,OK,TCP,10,1,,,,,1000.0,54321,5001,h2,h1,h2_to_h1.log,,1767268800
+20260101120000,h1,h3,OK,TCP,10,1,,,,,500.0,54321,5001,h1,h3,h1_to_h3.log,,1767268800
+20260101120000,h3,h1,OK,TCP,10,1,,,,,1000.0,54321,5001,h3,h1,h3_to_h1.log,,1767268800
+20260101120000,h2,h3,OK,TCP,10,1,,,,,500.0,54321,5001,h2,h3,h2_to_h3.log,,1767268800
+20260101120000,h3,h2,OK,TCP,10,1,,,,,1000.0,54321,5001,h3,h2,h3_to_h2.log,,1767268800
+CSV
+    local out samples
+    out="$(bash "$ORCH" export-overlay --overlay-out - 2>/dev/null)"
+    samples="$(printf '%s\n' "$out" | samples_of)"
+    # Credited to the receiver, h3's slowness shows on h3, once per peer...
+    assert_contains "$samples" "iperf_rel_median_in	h3	50	peer=h1" "received from h1 at half the median" || return 1
+    assert_contains "$samples" "iperf_rel_median_in	h3	50	peer=h2" "and from h2" || return 1
+    # ...where the sender-only overlay reads h3 as healthy: it sends at speed.
+    local sent
+    sent=$(printf '%s\n' "$samples" | awk -F'\t' '$1=="iperf_rel_median" && $2=="h3" {print $3}' | sort -u)
+    assert_eq "100" "$sent" "iperf_rel_median, sender only, reads h3 at 100" || return 1
+    # Declared like iperf_rel_median, and each label says which end it is.
+    local meta_in meta_out
+    meta_in=$(printf '%s\n' "$out" | awk -F'\t' '$1=="!test" && $2=="iperf_rel_median_in"')
+    meta_out=$(printf '%s\n' "$out" | awk -F'\t' '$1=="!test" && $2=="iperf_rel_median"')
+    assert_contains "$meta_in" "palette=rdbu	min=0	max=200	agg=median" "the same scale and preset" || return 1
+    assert_contains "$meta_in" 'label="Received throughput vs run median"' "credited to the receiver" || return 1
+    assert_contains "$meta_out" 'label="Sent throughput vs run median"' "credited to the sender" || return 1
+}
+
 test_export_overlay_measures_pair_asymmetry_both_ways() {
     write_csvs
     local samples
@@ -645,6 +679,7 @@ run_test test_export_overlay_writes_the_run_directory_file
 run_test test_export_overlay_writes_stdout_without_log_noise
 run_test test_export_overlay_never_invents_zero_for_a_failed_direction
 run_test test_export_overlay_scores_each_direction_against_the_run_median
+run_test test_export_overlay_scores_what_a_host_receives_against_the_run_median
 run_test test_export_overlay_measures_pair_asymmetry_both_ways
 run_test test_export_overlay_reports_how_much_of_each_host_measured
 run_test test_export_overlay_totals_the_duplex_load_per_host
