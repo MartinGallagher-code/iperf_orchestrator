@@ -578,7 +578,7 @@ left nothing.
 
 | Column | Meaning |
 |---|---|
-| host | from the cpu log filename |
+| host | from the log's `# host=` line; for a log without one (emptied, or cut before its first line), the host in its file name `cpu_<host>_<run-id>.log`, in its sanitized form (2.13.2 and earlier kept the `_<run-id>` on it) |
 | source | `mpstat` or `proc_stat` (which parser handled it) |
 | n_cpus | core count (mpstat only) |
 | peak_total_pct | max box-wide `100 - %idle` across samples |

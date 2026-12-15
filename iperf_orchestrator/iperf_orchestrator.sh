@@ -3595,13 +3595,14 @@ cmd_parse_cpu() {
         list_label=$(_host_list_label)
     fi
 
-    "$PYTHON_BIN" - "$RESULTS_DIR" "$cpu_csv" "$active_list" "$list_label" <<'PYEOF'
+    "$PYTHON_BIN" - "$RESULTS_DIR" "$cpu_csv" "$active_list" "$list_label" "$RUN_ID" <<'PYEOF'
 import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]  # PY_NO_CWD (IO-010)
 import os, sys, csv, glob, re
 
 results_dir, out_csv = sys.argv[1], sys.argv[2]
 active = set(h for h in (sys.argv[3] if len(sys.argv) > 3 else "").split(",") if h)
 list_label = (sys.argv[4] if len(sys.argv) > 4 else "") or "the server list"
+run_id = sys.argv[5] if len(sys.argv) > 5 else ""
 
 def parse_mpstat(path):
     """Parse `mpstat -P ALL 1 N` output. Returns dict of summary stats or
@@ -3825,10 +3826,14 @@ rows = []
 for path in sorted(glob.glob(os.path.join(results_dir, "cpu_*.log"))):
     base = os.path.basename(path)
     # Prefer the embedded `# host=` header (round-trips IPv6 names
-    # correctly); fall back to the filename for older logs.
+    # correctly); fall back to the filename for a log without one (emptied,
+    # or cut before its first line). The name is cpu_<host>_<run-id>.log:
+    # take the run id off too (IO-064). A sanitized name stays sanitized.
     host = host_from_header(path)
     if not host:
         host = base[len("cpu_"):-len(".log")]
+        if run_id and host.endswith("_" + run_id) and len(host) > len(run_id) + 1:
+            host = host[:-len(run_id) - 1]
 
     summary = parse_mpstat(path) or parse_proc_stat_fallback(path)
     if summary is None:
