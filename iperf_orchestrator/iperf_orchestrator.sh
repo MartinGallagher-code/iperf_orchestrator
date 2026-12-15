@@ -1590,7 +1590,8 @@ GLOBAL FLAGS (override env vars; both --flag value and --flag=value work):
     --overlay-out FILE         Overlay destination ('-' = stdout; default
                                <run-dir>/iperf_overlay.tsv). Implies --overlay.
     --overlay-format FMT       'tsv' or 'ndjson' (default: from the destination's
-                               extension, else tsv).
+                               extension, else tsv). ndjson is JSON on every
+                               line; its '#' header goes to stderr.
     --overlay-map FILE         '<host> <element>' lines renaming each test host to
                                its layout element, for when the server list and
                                the .dc file disagree (IPs vs hostnames).
@@ -5514,8 +5515,17 @@ def ndjson_lines():
 
 lines = ndjson_lines() if fmt == "ndjson" else tsv_lines()
 
+# The text format opens with its '#' header, which the viewer skips. NDJSON is
+# JSON on every line, and a reader of it would choke on a '#' one, so there
+# the header goes to stderr, ahead of the counts below, wherever the samples go.
+head = header_lines()
+if fmt == "ndjson":
+    for line in head:
+        sys.stderr.write(line + "\n")
+    head = []
+
 if out_path == "-":
-    for line in header_lines() + lines:
+    for line in head + lines:
         sys.stdout.write(line + "\n")
 else:
     existing = os.path.exists(out_path) and os.path.getsize(out_path) > 0
@@ -5529,12 +5539,8 @@ else:
     with io.open(out_path, "a" if append else "w", encoding="utf-8") as handle:
         if needs_newline:
             handle.write(u"\n")
-        # A '#' header is fine in the text format and the viewer explicitly
-        # ignores one above JSON -- but not between NDJSON records, so an
-        # appended ndjson gets none.
-        if fmt != "ndjson" or not (append and existing):
-            for line in header_lines():
-                handle.write(line + u"\n")
+        for line in head:
+            handle.write(line + u"\n")
         for line in lines:
             handle.write(line + u"\n")
 

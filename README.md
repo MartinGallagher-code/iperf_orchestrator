@@ -789,6 +789,13 @@ and a nightly export into one file accumulates history the viewer can aggregate
 `--overlay-format ndjson` writes one JSON object per line instead — the same
 overlays, for anything that would rather generate JSON than columns (the
 extension picks it automatically, so `--overlay-out nightly.ndjson` is enough).
+Every line of it is JSON, to a file or to stdout: a `!test` object per overlay,
+then a sample object per sample. The `#` header the text format opens with
+(the version, the run and its mode, the counts, the run's shape, when the tests
+ran, any window, `-b` target or line rate, and the hosts that produced no rows)
+is not written into it; it goes to stderr instead, ahead of the export's
+counts. A file appended to by an earlier version still opens with that
+version's `#` lines, which the viewer skips and a plain NDJSON reader does not.
 `--overlay-out -` writes to stdout, and `--overlay-no-meta` omits the `!test`
 lines that carry units, ranges, palettes and short names.
 

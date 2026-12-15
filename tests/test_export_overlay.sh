@@ -141,6 +141,42 @@ test_export_overlay_writes_ndjson() {
     assert_eq "$lines" "$braces" "every non-comment line is its own object" || return 1
 }
 
+# every_line_is_json FILE: each line parses as JSON (a reader of NDJSON
+# parses every line; a '#' header is not JSON).
+every_line_is_json() {
+    python3 - "$1" <<'PY'
+import json, sys
+with open(sys.argv[1]) as handle:
+    for number, line in enumerate(handle, 1):
+        try:
+            json.loads(line)
+        except ValueError as exc:
+            sys.exit("line %d is not JSON (%s): %s" % (number, exc, line.rstrip()))
+PY
+}
+
+test_export_overlay_ndjson_is_json_on_every_line() {
+    write_csvs
+    write_server_list hostA hostB hostC hostD >/dev/null
+    local out="$TEST_TMPDIR/overlay.ndjson"
+    bash "$ORCH" export-overlay --overlay-out "$out" --overlay-line-rate 10000 2>"$TEST_TMPDIR/err"
+    every_line_is_json "$out" || return 1
+    # Appending keeps it so.
+    bash "$ORCH" export-overlay --overlay-out "$out" --overlay-append 2>/dev/null
+    every_line_is_json "$out" || return 1
+    bash "$ORCH" export-overlay --overlay-out - --overlay-format ndjson \
+        >"$TEST_TMPDIR/stdout.ndjson" 2>"$TEST_TMPDIR/err2"
+    every_line_is_json "$TEST_TMPDIR/stdout.ndjson" || return 1
+    # What the header says is not lost: it goes to stderr.
+    local err; err="$(cat "$TEST_TMPDIR/err")"
+    assert_contains "$err" "# iperf-orchestrator " "the header's first line is on stderr" || return 1
+    assert_contains "$err" "# run test-run, mode " "the run and its mode" || return 1
+    assert_contains "$err" "# line rate 10000 Mb/s" "the line rate" || return 1
+    assert_contains "$err" "1 host(s) in the server list produced no rows at all: hostD" \
+        "the hosts that produced no rows" || return 1
+    assert_contains "$(cat "$TEST_TMPDIR/err2")" "# run test-run, mode " "to stdout as well as to a file" || return 1
+}
+
 test_export_overlay_appends_instead_of_replacing() {
     write_csvs
     local out="$TEST_TMPDIR/nightly.tsv"
@@ -758,6 +794,7 @@ run_test test_export_overlay_header_records_the_run_shape
 run_test test_export_overlay_reduce_collapses_to_one_sample_per_host
 run_test test_export_overlay_maps_and_prefixes_targets
 run_test test_export_overlay_writes_ndjson
+run_test test_export_overlay_ndjson_is_json_on_every_line
 run_test test_export_overlay_appends_instead_of_replacing
 run_test test_export_overlay_no_meta_omits_the_test_lines
 run_test test_export_overlay_rejects_an_unknown_format
