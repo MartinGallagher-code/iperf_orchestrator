@@ -4,6 +4,165 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.0] - 2026-12-15
+
+Settings, the plan file and the installed command, fixed (shared_tools
+tickets IO-017, IO-022, IO-025 to IO-029, IO-043, IO-044 and IO-075,
+found while writing the book on iperf-orchestrator). **A major version,
+because two things that were accepted are now refused or read
+differently**: an on/off setting given as anything but 0 or 1
+(`IPERF_DRY_RUN=true`, `no_nagle=yes` in the plan) stops with exit 2,
+where it ran as if it were 0; and a `#` note in the plan that holds a
+`key=value` word among other words no longer sets that key. Also: the
+installed `iperf-orchestrator` command no longer overrides the plan's
+hosts and `output=`, an empty variable no longer replaces the plan's
+value, `gen` keeps a plan's own lines, a plan can set
+`allow_shared_remote_dir=`, and the completions work for the installed
+command.
+
+### Changed
+
+- **An on/off setting is 0 or 1, and anything else is refused** (IO-028).
+  `IPERF_NO_NAGLE`, `IPERF_DRY_RUN`, `IPERF_ALLOW_SHARED_REMOTE_DIR`,
+  `IPERF_OVERLAY`, `IPERF_OVERLAY_APPEND`, `IPERF_OVERLAY_REDUCE` and
+  `IPERF_OVERLAY_META` (and `no_nagle=`, `allow_shared_remote_dir=` in the
+  plan) were compared with `1`, so `IPERF_DRY_RUN=true` ran the real
+  thing, and `no_nagle=yes` left Nagle on, with nothing said. A value other
+  than `0` or `1` is now refused before anything runs, exit 2, naming the
+  variable, flag or plan key: "an on/off setting is 0 or 1 (not yes, true
+  or on)". `0`, `1`, unset and empty work as before. The check is one
+  helper, `_check_switch`, in `_validate_values`. README ("Values that are
+  refused") says so.
+- **The plan's settings are read only from settings lines, and the rest is
+  reported** (IO-025). Every `key=value` word on any `#` line was read, so
+  a note such as `# was port=5202 before the move` set the port, an
+  unknown or misspelt key (`# streem=8`) was ignored without a word, and a
+  key given twice took whichever the scan met first. Settings now come
+  only from a settings line: a `#` line whose every word is `key=value`.
+  A known key on a `#` line that holds other words too is not read, and
+  says so (`WARN: the plan ./iperf_plan.conf, line 9: port= is not read,
+  because the line holds other words too ...`); an unknown key is named
+  and ignored; a key given twice takes the later value, naming both lines.
+  The warnings go to stderr; nothing is refused. Plans written by `gen`
+  load as before, without a warning. README ("The plan file") says so.
+
+### Added
+
+- **`allow_shared_remote_dir=` in the plan** (IO-029). The one switch with
+  no plan key: a shared-FS fleet had to repeat
+  `--allow-shared-remote-dir` (or the variable) on every command, and a
+  `stop-servers` without it refused the host's directory and left its
+  daemon running.
+  `allow_shared_remote_dir=1` in the plan now does the same; a flag or
+  variable still wins, `gen` writes the key when it is set, and the
+  "Using the plan ..." line names it. README ("Shared-FS safety", "The
+  plan file") and `--help-advanced` say so.
+
+### Fixed
+
+- **The installed command's defaults lose to the plan** (IO-017). The pip
+  wrapper (`iperf-orchestrator`) set `RESULTS_BASE` and `IPERF_SERVERS` to
+  `./results` and `./servers.txt` before running the script, which took
+  them for the user's own choice: a plan's `output=` and its host lines
+  were ignored: `output=` never took effect, and a plan named with
+  `--plan` or `IPERF_PLAN` in a directory that also held a `servers.txt`
+  was run on the hosts in `servers.txt`. The wrapper now hands
+  the script those defaults as `IPERF_ORCH_DEFAULT_RESULTS_BASE` and
+  `IPERF_ORCH_DEFAULT_SERVERS`, which it uses only where neither a flag, a
+  variable nor the plan says otherwise. The installed command and the
+  script now pick the same hosts and results directory. README
+  ("Installation") says so.
+- **A number refused from the plan names the plan's key and file** (IO-022).
+  `port=70000` in the plan was refused as "IPERF_PORT / --port must be <=
+  65535", naming neither the plan nor the key, though no flag or variable
+  had been given. The refusals for `port=`, `duration=`, `streams=`,
+  `host_flows=`, `total_time=`, `start_delay=` and `ssh_jobs=` now add
+  ` / port= in the plan ./iperf_plan.conf` when the value came from the
+  plan; one from a flag or variable reads as before.
+- **Re-running `gen` keeps the plan's comments, hosts and hand-added keys**
+  (IO-026). `gen` on an existing plan wrote it afresh: its comments, the
+  hosts it held (its own server list), a grid's blanked cells, and
+  `ssh_jobs=`, `start_delay=` and `output=` added by hand, were all lost,
+  without a word. Re-run on the plan that holds its own hosts, `gen` now
+  rewrites only the settings lines, in place, and keeps every other line
+  as it was (`gen: rewriting the settings lines of ./iperf_plan.conf ...;
+  its other lines are kept`); `--grid` on a plain plan turns its host
+  lines into the grid there. `ssh_jobs=`, `start_delay=`, `output=` and
+  `allow_shared_remote_dir=` are written when the plan, a variable or a
+  flag set them. With `--servers` the plan is still written afresh, and a
+  `WARN` names what it did not carry over: each comment line, each
+  unknown key, and the number of host lines replaced. README ("The plan
+  file") and `--help-advanced` (`gen`) say so.
+- **An empty variable no longer replaces the plan's value with the
+  default** (IO-027). `IPERF_PORT=` (set but empty, as a wrapper script
+  or `env` file often leaves it) made the plan's `port=` lose, and the
+  built-in default was used. An empty variable now counts as unset, so the
+  plan's value is used and the "Using the plan ..." line names it.
+  `IPERF_BANDWIDTH=`, `IPERF_LENGTH=`, `IPERF_WINDOW=`, `IPERF_MSS=`,
+  `IPERF_BIND=` and `IPERF_SERVER_BIND=` still clear the plan's value, as
+  README documents. README ("The plan file") says so.
+- **A flag that gives the plan's own value is not credited to the plan**
+  (IO-044). The "Using the plan ... (remote_dir=, ssh_user= and the host
+  list from the plan ...)" line credited the plan with any of these whose
+  value matched the plan's, so `--ssh-user alice` with `ssh_user=alice`
+  in the plan was named as coming from the plan, as were `--remote-dir`
+  and `--servers` naming the plan's own value. Those flags (and
+  `--ssh-jobs`, `--start-delay`, `--output`, `--allow-shared-remote-dir`)
+  are now recorded as given, and the line names only what the plan
+  supplied. README ("The plan file") says so.
+- **The installed command restores SIGPIPE before it runs the script**
+  (IO-043). Python starts with SIGPIPE (and SIGXFSZ) ignored, and the
+  wrapper exec'd bash so, so `iperf-orchestrator create-scripts | head`
+  or `hints | head -n 1` printed `write error: Broken pipe` lines, one for
+  each line written after the reader left. Both are set back to their
+  default action just before the exec; run directly, the script was never
+  affected.
+- **The shell completions answer for `iperf-orchestrator` too** (IO-075).
+  They were registered only for `iperf_orchestrator.sh`, so the installed
+  command completed nothing. `completions/iperf_orchestrator.bash` now
+  registers both names, and `completions/_iperf_orchestrator` names both
+  on its `#compdef` line. The wheel still does not install them; README
+  ("Shell completions") says how to take them from the sdist
+  (`pip download --no-binary :all: --no-deps iperf-orchestrator` and
+  `tar`).
+
+### Tests
+
+- `tests/test_cli_wrapper.sh` (new): runs the installed command
+  (`python3 -m iperf_orchestrator`, the same `cli.main`). A plan named by
+  `--plan`, by `IPERF_PLAN` and found in the current directory keeps its
+  hosts and `output=`; without a plan the defaults are `./results` and
+  `./servers.txt`; flags and variables still beat the plan; the command
+  and the script agree on three flag sets (IO-017). A reader that has
+  gone, `hints | head -n 1` and `check-servers | head -n 1` print no
+  "Broken pipe"; `cli.main` hands `os.execvpe` SIGPIPE and SIGXFSZ at
+  `SIG_DFL` (IO-043).
+- `tests/test_value_checks.sh`: a number from the plan names the key and
+  file, one from a flag does not (IO-022); `no_nagle=yes`,
+  `IPERF_DRY_RUN=true` and `on` for each of the other five on/off settings
+  are refused with exit 2, `gen` writes no plan with such a value, and
+  `0` and `1` work as before (IO-028). 4 new records in `tests/test_value_checks_mutations.sh`.
+- `tests/test_plan_and_verbs.sh`: an unknown key, a note holding a
+  setting, a key given twice, and plans from every `gen` form loading
+  without a warning (IO-025); a hand-edited plan re-run through `gen`
+  keeps its comments, hosts, grid cells and hand-added keys, `--servers`
+  names what it drops, and the optional keys are written only when set
+  (IO-026); an empty variable leaves the plan's value, an empty
+  `IPERF_BANDWIDTH` still clears it (IO-027).
+  `tests/test_cli_completeness.sh`'s README plan-key check reads the
+  keys from the new `_plan_key_var` table (IO-025).
+- `tests/test_plan_announce.sh`: empty variables leave the plan named
+  (IO-027); `allow_shared_remote_dir=` from the plan is named (IO-029); a
+  flag with the plan's value is not attributed to the plan (IO-044). In
+  `tests/test_plan_announce_mutations.sh` 3 new records, and the record
+  for `test_a_flag_is_not_attributed_to_the_plan` now undoes the new
+  check. `tests/test_own_daemons.sh`: a plan carrying
+  `allow_shared_remote_dir=1` relaxes the shared-FS check on the sandbox
+  ssh, with a record in `tests/test_own_daemons_mutations.sh` (IO-029).
+- `tests/test_cli_completeness.sh`: the bash completion registers
+  `iperf-orchestrator`, and the zsh one names it on its `#compdef` line
+  (IO-075).
+
 ## [2.15.0] - 2026-12-15
 
 The results CSV, the CPU summary and what collect-results fetches, fixed
