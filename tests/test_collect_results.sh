@@ -101,7 +101,8 @@ seed_host_logs() {
 20260101120000.000,10.0.0.1,54321,10.0.0.2,5001,3,0.0-10.0,1250000000,1000000000
 20260101120000.000,10.0.0.2,5001,10.0.0.1,54321,3,0.0-10.0,1100000000,880000000
 EOF
-    : > "$d/iperf_server_${host}_${IPERF_RUN_ID}.log"
+    # The iperf daemon's own log: per host and port, not per run (IO-062).
+    echo "Server listening on TCP port 5001 ($host)" > "$d/iperf_daemon_${host}_5001.log"
     : > "$d/iperf_run_${host}_${IPERF_RUN_ID}.status"
     : > "$d/cpu_${host}_${IPERF_RUN_ID}.log"
 }
@@ -137,13 +138,21 @@ test_collect_results_pulls_per_host_logs() {
     assert_eq "3" "$n" "should pull one client log per host" || return 1
 }
 
-test_collect_results_pulls_renamed_server_logs() {
+# IO-062: each host's daemon log comes back whole, under its own name.
+# 2.13.2 looked for an iperf_server_<host>_<run-id>.log that nothing writes,
+# and its -v line said "server log" whatever came back.
+test_collect_results_pulls_the_daemon_logs() {
     prep_workflow a b
-    run_with_fakes collect-results >/dev/null
-    [ -f "$(results_dir)/iperf_server_a_${IPERF_RUN_ID}.log" ] || {
-        echo "missing iperf_server_a_${IPERF_RUN_ID}.log" >&2; return 1; }
-    [ -f "$(results_dir)/iperf_server_b_${IPERF_RUN_ID}.log" ] || {
-        echo "missing iperf_server_b_${IPERF_RUN_ID}.log" >&2; return 1; }
+    run_with_fakes -v collect-results
+    assert_status 0 "$RUN_RC" "collect-results: $RUN_OUT" || return 1
+    local h
+    for h in a b; do
+        assert_eq "Server listening on TCP port 5001 ($h)" \
+            "$(cat "$(results_dir)/iperf_daemon_${h}_5001.log" 2>/dev/null)" "$h's daemon log" || return 1
+        assert_contains "$RUN_OUT" "$h: 1 client logs, daemon log, CPU log, status" \
+            "the -v line names what came back" || return 1
+    done
+    assert_not_contains "$RUN_OUT" "server log" "there is no server log" || return 1
 }
 
 test_collect_results_pulls_status_and_cpu() {
@@ -200,7 +209,7 @@ test_collect_results_uses_sanitized_hostname_in_tarball() {
     mkdir -p "$RESULTS_BASE/$IPERF_RUN_ID"
     local d="$TEST_TMPDIR/remote-fe80::1"
     mkdir -p "$d"
-    : > "$d/iperf_server__fe80__1__${IPERF_RUN_ID}.log"
+    : > "$d/iperf_daemon__fe80__1__5001.log"
     : > "$d/iperf_run__fe80__1__${IPERF_RUN_ID}.status"
     : > "$d/cpu__fe80__1__${IPERF_RUN_ID}.log"
     : > "$FAKE_SSH_LOG"
@@ -215,7 +224,7 @@ test_collect_results_uses_sanitized_hostname_in_tarball() {
 }
 
 run_test test_collect_results_pulls_per_host_logs
-run_test test_collect_results_pulls_renamed_server_logs
+run_test test_collect_results_pulls_the_daemon_logs
 run_test test_collect_results_pulls_status_and_cpu
 run_test test_collect_results_cleans_up_remote_tarball
 run_test test_collect_results_cleans_up_local_tarball

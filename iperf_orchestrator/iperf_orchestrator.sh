@@ -929,7 +929,7 @@ die()   { err "$*"; exit 1; }
 # Hostname sanitization
 #
 # Hostnames go into filenames at many places: run_<host>.sh, run_<host>.log,
-# iperf_test_<src>_to_<dst>.log, cpu_<host>.log, iperf_server_<host>.log,
+# iperf_test_<src>_to_<dst>.log, cpu_<host>.log, iperf_daemon_<host>_<port>.log,
 # iperf_run_<host>.status. Most names round-trip fine, but bracketed IPv6
 # (`[fe80::1]`) and rare hostnames containing `:` or `/` produce filenames
 # that confuse glob patterns and FAT/Windows-mounted shares. We replace
@@ -3003,8 +3003,11 @@ _worker_collect_results() {
     # collect is removed first, so only one built now can be fetched. After
     # the cd the tarball is named relative to REMOTE_DIR: with a relative
     # --remote-dir its full path would point one level too deep.
-    local hs rid tr_q
-    _sqin_to hs "$host_safe"; _sqin_to rid "$RUN_ID"
+    # The daemon log is per host and port, not per run: start-servers
+    # appends to it, so it comes back whole (IO-062).
+    local hs rid tr_q dlog dl_q
+    dlog="$(_daemon_base "$host").log"
+    _sqin_to hs "$host_safe"; _sqin_to rid "$RUN_ID"; _sqin_to dl_q "$dlog"
     _sqin_to tr_q "_results_${host_safe}_${RUN_ID}.tar.gz"
     local rc=0
     ssh_run "$host" "
@@ -3017,7 +3020,7 @@ _worker_collect_results() {
             for _iof in iperf_test_*.log; do
                 [ -f \"\$_iof\" ] && _iorunlog \"\$_iof\" && printf '%s\\n' \"\$_iof\"
             done
-            ls 'iperf_server_${hs}_${rid}.log' 2>/dev/null || true
+            ls '$dl_q' 2>/dev/null || true
             ls 'iperf_run_${hs}_${rid}.status' 2>/dev/null || true
             ls 'cpu_${hs}_${rid}.log' 2>/dev/null || true
         } > \"\$listfile\"
@@ -3044,37 +3047,42 @@ _worker_collect_results() {
         return 1
     fi
 
-    local client_count
-    client_count=$(tar -tzf "$tarball_local" 2>/dev/null | grep -c '^iperf_test_' || true)
     # Don't gate on tar's exit code -- it returns 1 on harmless warnings
     # (e.g. clock skew between hosts producing future-dated timestamps)
     # but the files are still extracted. Surface any tar output verbatim.
     #
     # The tarball comes from the host, so it is unpacked into a scratch
     # directory first, and only what a run writes is moved into the
-    # results: regular files named like a test log, server log, status or
+    # results: regular files named like a test log, daemon log, status or
     # cpu file. A symlink (parse-csv would read whatever it points at), a
     # directory, or a file such as iperf_pivot.txt stays behind.
     local tarout xdir
     xdir=$(mktemp -d "$RESULTS_DIR/.extract-XXXXXX") || { warn "  $host: mktemp failed"; return 1; }
     tarout=$(tar -xzf "$tarball_local" -C "$xdir" 2>&1)
-    # A host's server log, status and cpu files carry its own name; test
+    # A host's daemon log, status and cpu files carry its own name; test
     # logs may be any host's (on a shared REMOTE_DIR every host lists them
-    # all), but only this run's: _iorunlog (IO-009).
-    local xf xbase keep skipped=0
+    # all), but only this run's: _iorunlog (IO-009). What is kept is counted
+    # for the -v line.
+    local xf xbase keep skipped=0 n_client=0 got_daemon="" got_cpu="" got_status=""
     eval "$(_run_log_pred)"
     for xf in "$xdir"/* "$xdir"/.[!.]* "$xdir"/..?*; do
         [ -e "$xf" ] || [ -L "$xf" ] || continue
         xbase=${xf##*/}
         keep=0
         case "$xbase" in
-            "iperf_server_${host_safe}_${RUN_ID}.log"|"iperf_run_${host_safe}_${RUN_ID}.status"|"cpu_${host_safe}_${RUN_ID}.log")
+            "$dlog"|"iperf_run_${host_safe}_${RUN_ID}.status"|"cpu_${host_safe}_${RUN_ID}.log")
                 keep=1 ;;
             iperf_test_*)
                 _iorunlog "$xbase" && keep=1 ;;
         esac
         if [ "$keep" = 1 ] && [ -f "$xf" ] && [ ! -L "$xf" ]; then
             mv -f -- "$xf" "$RESULTS_DIR/$xbase"
+            case "$xbase" in
+                iperf_test_*) n_client=$((n_client + 1)) ;;
+                "$dlog") got_daemon=", daemon log" ;;
+                cpu_*) got_cpu=", CPU log" ;;
+                *) got_status=", status" ;;
+            esac
             continue
         fi
         skipped=$((skipped + 1))
@@ -3082,11 +3090,13 @@ _worker_collect_results() {
     rm -rf -- "$xdir"
     [ "$skipped" -eq 0 ] \
         || warn "  $host: ignored $skipped unexpected tarball member(s); only regular log, status and cpu files are kept"
+    # Say what actually came back (IO-062).
+    local got="$n_client client logs$got_daemon$got_cpu$got_status"
     if [ -n "$tarout" ]; then
         # tar warnings (e.g. clock skew) are noise but worth keeping at -v.
-        vlog "  $host: $client_count client logs + server log + status (tar: $tarout)"
+        vlog "  $host: $got (tar: $tarout)"
     else
-        vlog "  $host: $client_count client logs + server log + status"
+        vlog "  $host: $got"
     fi
     rm -f "$tarball_local"
     ssh_run "$host" "rm -f $(_shq "$tarball_remote")" 2>/dev/null || true

@@ -166,9 +166,12 @@ MUTATIONS=$(cat <<'TABLE'
 ### test_backtick_in_a_gbk_locale_stays_literal
 ---     local LC_ALL=C __q
 +++     local __q
-### test_collect_keeps_only_this_hosts_cpu_status_and_server_files
----             "iperf_server_${host_safe}_${RUN_ID}.log"|"iperf_run_${host_safe}_${RUN_ID}.status"|"cpu_${host_safe}_${RUN_ID}.log")
-+++             iperf_server_*.log|iperf_run_*.status|cpu_*.log)
+### test_collect_keeps_only_this_hosts_cpu_status_and_daemon_files
+---             "$dlog"|"iperf_run_${host_safe}_${RUN_ID}.status"|"cpu_${host_safe}_${RUN_ID}.log")
++++             iperf_daemon_*.log|iperf_run_*.status|cpu_*.log)
+### test_collect_keeps_only_this_hosts_cpu_status_and_daemon_files
+---             "$dlog"|"iperf_run_${host_safe}_${RUN_ID}.status"|
++++             iperf_daemon_*.log|"iperf_run_${host_safe}_${RUN_ID}.status"|
 ### test_relative_remote_dir_collects
 ---     _sqin_to tr_q "_results_${host_safe}_${RUN_ID}.tar.gz"
 +++     _sqin_to tr_q "$tarball_remote"
