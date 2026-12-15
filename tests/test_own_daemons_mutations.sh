@@ -28,6 +28,9 @@ MUTATIONS=$(cat <<'TABLE'
 ### test_check_servers_reports_only_its_daemon_on_its_port
 --- cd -- "$_iod" 2>/dev/null || exit 0\n[ -f "$_iopf" ] || exit 0
 +++ pgrep -ax iperf | head -n1; exit 0
+### test_check_servers_says_unreachable_not_stopped
+--- $_DAEMON_CHECK" 2>/dev/null); then
++++ $_DAEMON_CHECK" 2>/dev/null || true); then
 ### test_start_servers_records_and_stop_servers_stops_its_daemon
 ---     kill "$_iop" 2>/dev/null || true\n    _ioi=0
 +++     _ioi=0

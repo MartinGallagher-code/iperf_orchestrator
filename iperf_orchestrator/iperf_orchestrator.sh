@@ -2158,12 +2158,18 @@ _worker_check_servers() {
     local host="$1"
     # The daemon start-servers started on this port, from its pid file:
     # another iperf, or one on another port, is not it (IO-006).
+    # _DAEMON_CHECK exits 0 on any host it reaches, so a non-zero status
+    # is ssh's own (255): the host was not asked, and is UNREACHABLE, never
+    # STOPPED (IO-019).
     local result
-    result=$(ssh_run "$host" ": iperf-orchestrator check-server
+    if ! result=$(ssh_run "$host" ": iperf-orchestrator check-server
 _iod=$(_shq "$REMOTE_DIR")
 $(_daemon_vars "$host")
 $_DAEMON_FUNCS
-$_DAEMON_CHECK" 2>/dev/null || true)
+$_DAEMON_CHECK" 2>/dev/null); then
+        printf "%-30s UNREACHABLE\n" "$host"
+        return 0
+    fi
     result=$(printf '%s\n' "$result" | head -n1)
     result="${result% }"
     case "$result" in

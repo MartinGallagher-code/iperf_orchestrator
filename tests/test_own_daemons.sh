@@ -77,6 +77,24 @@ test_check_servers_reports_only_its_daemon_on_its_port() {
     assert_eq 2 "$(printf '%s\n' "$RUN_OUT" | grep -cE 'RUNNING +pid [0-9]+: .*iperf -p 5002 -s$')" "on 5002: $RUN_OUT" || return 1
 }
 
+# A host ssh cannot reach was not asked: it is UNREACHABLE, never STOPPED,
+# even while its daemon runs (IO-019), and so is it in the Daemons table of
+# status.
+test_check_servers_says_unreachable_not_stopped() {
+    sandbox_two_hosts
+    orch start-servers
+    assert_status 0 "$RUN_RC" "start-servers: $RUN_OUT" || return 1
+    echo h2 > "$FAKE_BIN/unreachable"
+    orch check-servers
+    assert_contains "$(printf '%s\n' "$RUN_OUT" | grep '^h1 ')" "RUNNING" "h1: $RUN_OUT" || return 1
+    assert_contains "$(printf '%s\n' "$RUN_OUT" | grep '^h2 ')" "UNREACHABLE" "h2, whose daemon still runs: $RUN_OUT" || return 1
+    assert_not_contains "$RUN_OUT" "STOPPED" || return 1
+    orch status
+    local daemons; daemons=$(printf '%s\n' "$RUN_OUT" | sed -n '/^Daemons:/,/^$/p')
+    assert_contains "$(printf '%s\n' "$daemons" | grep '^  h1 ')" "RUNNING" "status: $RUN_OUT" || return 1
+    assert_contains "$(printf '%s\n' "$daemons" | grep '^  h2 ')" "UNREACHABLE" "status: $RUN_OUT" || return 1
+}
+
 test_start_servers_records_and_stop_servers_stops_its_daemon() {
     sandbox_two_hosts
     orch start-servers
@@ -272,6 +290,7 @@ OWN_TESTS=(
     test_stop_leaves_an_operators_daemon_on_the_same_port
     test_start_servers_fails_when_the_port_is_taken
     test_check_servers_reports_only_its_daemon_on_its_port
+    test_check_servers_says_unreachable_not_stopped
     test_start_servers_records_and_stop_servers_stops_its_daemon
     test_a_second_start_keeps_the_running_daemon
     test_a_stale_pid_file_is_not_trusted
