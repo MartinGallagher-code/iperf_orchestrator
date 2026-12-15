@@ -548,7 +548,15 @@ A dry run contacts no host and changes nothing under `RESULTS_BASE`. Its `DRY-RU
 | `sequential-host` | one host at a time runs all of its clients in parallel | ~N × (DURATION + 4 s) (~23 min) | clean numbers per host without inter-host interference |
 | `sequential-host --single-server HOST` | every *other* host targets just HOST, simultaneously (all→one) | START_DELAY + DURATION + 4 s (~44s) | incast: what one server's inbound looks like with the whole fleet converging on it |
 | `sequential-pair` | exactly one connection on the wire at any moment | ~N(N-1) × (DURATION + 4 s) (~38 h 30 min) | cleanest possible per-pair numbers; usually overkill |
-| `rolling` | each host independently picks its least-tested peer, runs one short iperf, repeats for `--total-time`; up to `--host-flows` concurrent flows per host | bounded by `--total-time` | only practical mode at very large N: per-host load is `--host-flows`, independent of fleet size |
+| `rolling` | each host independently picks its least-tested peer, runs one short iperf, repeats for `--total-time`; up to `--host-flows` concurrent flows per host | `--total-time`, plus at most one probe | only practical mode at very large N: per-host load is `--host-flows`, independent of fleet size |
+
+In `rolling` mode no probe starts once `--total-time` is up, even when a
+slot frees after it: the probes still running then are let finish, so a run
+lasts at most `--total-time` plus one probe (`--duration` and the launch
+jitter; its test time limit at worst), and each host's CPU sampler runs
+until they have. Earlier versions looked at the clock only before waiting
+for a free slot, so each host could start one more probe after the end,
+and stopped sampling at `--total-time`, before the last probes were done.
 
 Each round lasts at least DURATION + 4 seconds, because every run script
 samples the CPU for that long and waits for the sampler before it ends;
@@ -606,6 +614,20 @@ mean) so you can confirm the fan-out before the run starts.
 
 ### CPU sampling
 Each host runs `mpstat -P ALL 1 N` in the background, started right before iperf and running for `DURATION + 4` seconds; the run script waits for it, so every round lasts at least that long. The fallback (`/proc/stat` deltas) kicks in if mpstat isn't installed; the parser detects which format it's reading.
+
+Which hosts are sampled, and when:
+
+| Mode | Sampled |
+|---|---|
+| `parallel` | every host, through the one round (each sends and receives in it) |
+| `sequential-host` | in each round, its sender and every host it sends to |
+| `sequential-host --single-server HOST` | every sender and `HOST`, through the one round |
+| `sequential-pair` | in each round, its sender and its target |
+| `rolling` | every host, through `--total-time` and until its last probe has finished (a host with no enabled peers: `--total-time`) |
+
+A host that only receives in a round runs its run script as `<script> <start> '' receive`: it samples its CPU for the same `DURATION + 4` seconds as the sender and starts no client. That costs one more ssh session per receiver in each round (N-1 per round in `sequential-host`), and no round takes longer. Earlier versions sampled only the round's sender, so a receive-side fault (every receive interrupt landing on one core) never showed in the sequential modes, and a `--single-server` target had no CPU log at all.
+
+Each round adds its samples to the host's `cpu_<host>_<run-id>.log`, so in the sequential modes the log holds every round the host took part in, sending or receiving (in `sequential-pair` earlier versions kept only its last round). `parse-cpu` takes its peaks and means over all of them; with the `/proc/stat` fallback it takes deltas within each round, never across the gap between two. Each round's session output is kept the same way, in `logs/run_<host>.log`, after a line naming the round.
 
 The bar chart annotates each host's bar with peak CPU. Three patterns to watch for:
 
@@ -1065,7 +1087,7 @@ whole number ended in a Python traceback.)
 <!-- docs:run-directories -->
 ## Stateless mode and run directories
 
-There is no state file. Each invocation that produces results creates a fresh `./results/<run-id>/` directory (run-id = timestamp), and `./results/latest` is updated to point at it (a `--dry-run` does neither; see `--dry-run`). Read-side commands (`parse-csv`, `parse-cpu`, `make-pivot`, `make-heatmap`, `results-summary`, `export-overlay`) follow `latest` by default, or take `--run-id <id>` to address a specific run. `status` derives state by probing hosts live (running `iperf -v` and `pgrep iperf` on each).
+There is no state file. Each invocation that produces results creates a fresh `./results/<run-id>/` directory (run-id = timestamp), and `./results/latest` is updated to point at it (a `--dry-run` does neither; see `--dry-run`). A run that starts in the same second as one whose directory is already there is given the next free name, `<timestamp>_2`, then `_3` and so on, so two commands started together, or one straight after another that failed part way, each get a run of their own; earlier versions wrote the second into the first one's directory. An explicit `--run-id` or `IPERF_RUN_ID` still names its run as given, existing or not. Read-side commands (`parse-csv`, `parse-cpu`, `make-pivot`, `make-heatmap`, `results-summary`, `export-overlay`) follow `latest` by default, or take `--run-id <id>` to address a specific run. `status` derives state by probing hosts live (running `iperf -v` and `pgrep iperf` on each).
 
 Every subcommand is safe to re-run individually. Common workflows:
 
@@ -1088,11 +1110,13 @@ Every subcommand is safe to re-run individually. Common workflows:
 ls results/
 ```
 
+**`status`'s progress lines.** For the latest run (or `--run-id`), `status` shows one line per host, from the host's status file and its count of test logs: `NOT-STARTED` (its own tests have not begun), `RUNNING n/N tests` with the last line its status file holds, `DONE n/N tests`, `INTERRUPTED`, or `UNREACHABLE`. `N` is what the run gives the host in its mode: its directed pairs (a pair grid's row) times `--host-flows`, and `--host-flows` for a `--single-server` sender. A `sequential-pair` host's status file ends in `DONE` after each of its rounds, so until its last round is in, or the run has ended, it shows `WAITING n/N tests (between its rounds)`. The `--single-server` target sends nothing and shows `TARGET    receiving from K host(s)` (`received` once the run has ended). A `rolling` host has no count to reach, so no `/N`: it shows `RUNNING n tests so far` until its loop ends, then `DONE n tests` (the rolling loop writes the status file's `START` and `DONE` lines as the run scripts do; earlier versions wrote none, and a rolling run read `RUNNING` until its work directory was removed). `run-tests` records the run's mode and target in `.run_start` in the run directory as the run starts, and `.run_mode` when it ends; a run with no `.run_start` (made by an earlier version) is read as `parallel`. Earlier versions read every run that way, so a `sequential-pair` host read `DONE 1/2 tests` between its rounds, a `--single-server` sender `DONE 1/2 tests`, and the target `NOT-STARTED` throughout.
+
 ### Shared-FS safety on the remotes
 
 `REMOTE_DIR` (default `/tmp/iperf_orchestrator`) can point at a shared filesystem (NFS home, GPFS, etc.) while a run is in flight. Every remote-side file the orchestrator creates embeds both the sanitized hostname and the run-id, so hosts sharing the directory, and simultaneous or back-to-back runs, never overwrite each other's files.
 
-**Each run touches only its own files** (since 2.8.4). `distribute-scripts` clears out the files of an earlier attempt at the same run, `collect-results` lists the files to fetch, and `status` counts each host's logs so far. All three select exactly this run's test logs. A test log counts only if its name is `iperf_test_<src>_to_<dst>_<run-id>.log`, with `_f<N>` (a flow number) or `_<N>` (a rolling sequence number) before the run id where those apply. `<src>` and `<dst>` must be hosts in the server list. Status files are taken by their exact names, one per host. Before 2.8.4 these steps used globs such as `iperf_test_*_<run-id>.log`, which also match another run whose id ends in `_<run-id>`. A run `baseline` sharing a directory with a run `tuned_baseline` deleted that run's logs when it distributed its scripts, and collected them as its own.
+**Each run touches only its own files** (since 2.8.4). `distribute-scripts` clears out the files of an earlier attempt at the same run, `collect-results` lists the files to fetch, and `status` counts each host's logs so far. All three select exactly this run's test logs. A test log counts only if its name is `iperf_test_<src>_to_<dst>_<run-id>.log`, with `_f<N>` (a flow number) or `_<N>` (a rolling sequence number) before the run id where those apply. `<src>` and `<dst>` must be hosts in the server list. Status files and CPU logs are taken by their exact names, one per host. Before 2.8.4 these steps used globs such as `iperf_test_*_<run-id>.log`, which also match another run whose id ends in `_<run-id>`. A run `baseline` sharing a directory with a run `tuned_baseline` deleted that run's logs when it distributed its scripts, and collected them as its own.
 
 **Cleanup is not scoped by run.** `cleanup`, `clean`, and the last step of `all` and `run` remove every file the tool writes in `REMOTE_DIR` (any run's) and then the directory. On a shared filesystem that removes the directory for everyone, including the files of any other run still using it. Give concurrent runs their own `--remote-dir`, or use `start` / `summarize` / `stop` and clean up once every run sharing the directory has finished.
 
@@ -1169,7 +1193,7 @@ With one full-duplex test per pair, somebody had to be the client, and "lex-smal
 A subtle bug in early versions: `parallel` mode synchronized the *start* of each host but each host then ran its iperf3 calls in a serial `for` loop. So all hosts started at T+0, but A→B finished before A→C started. The whole point of parallel mode is to load the wire all at once; we were missing it. Fixed by backgrounding each `iperf` call with `&` and `wait`-ing for the whole batch on each host.
 
 ### CPU sampling has to run on every host, including the no-client one
-In a full mesh every host has client work, but a pair grid can leave a host with no outbound tests at all (a blank grid row). That host's CPU is still doing real work, terminating every inbound flow, so it still needs to be sampled. The run-script keeps the mpstat sampler running even when its target list is empty.
+In a full mesh every host has client work, but a pair grid can leave a host with no outbound tests at all (a blank grid row). That host's CPU is still doing real work, terminating every inbound flow, so it still needs to be sampled. The run-script keeps the mpstat sampler running even when its target list is empty. The sequential modes need the same for the hosts receiving in each round, which send nothing in it: their run scripts run as `receive`, sampling only (see **CPU sampling**).
 
 ### Synchronized barrier instead of locks/coordination
 The first design considered something like a GPIO-style "everyone signal ready" barrier. Vastly simpler: pick a future epoch timestamp, push it to every host, each host sleeps until then. No coordination, no failure modes around partial-readiness, no protocol to debug. Just a number.
@@ -1244,13 +1268,17 @@ A second common surprise: `peak_total_pct` is 30% but `peak_softirq_pct` is 100%
 results/
   latest -> 2026-05-05_14-22-01    # symlink to most recent run
   2026-05-05_14-22-01/
-    .run_mode                      # parallel | sequential-host | sequential-pair | rolling
+    .run_start                     # mode=... (and single_server=HOST), written as the run starts
+    .run_mode                      # parallel | sequential-host | sequential-pair | rolling,
+                                   # written when the run's tests end
     scripts/
       run_<host>_<run-id>.sh       # generated per-host run scripts (not rolling)
     logs/
       orchestrator.log             # everything the orchestrator did this run
       run_<host>.log               # stdout/stderr of each host's run-tests session
-                                   # (sequential-pair: that host's last round)
+                                   # (sequential modes: every round the host sent
+                                   #  or received in, each after a line naming it,
+                                   #  "=== <time> <senders> -> <receivers> ===")
       rolling_<host>.log           # rolling mode's per-host session instead
     iperf_test_<src>_to_<dst>_<run-id>.log    # raw iperf2 CSV with header
                                               # (_f<N> per flow with --host-flows > 1,

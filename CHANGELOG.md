@@ -4,6 +4,107 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.0] - 2026-12-15
+
+The run script in the sequential and rolling modes, and `status`, fixed
+(shared_tools tickets IO-054, IO-055, IO-061, IO-073, IO-074 and IO-078,
+found while writing the book on iperf-orchestrator): the sequential modes
+keep every round's CPU samples and run log and sample the receiving hosts
+too, `status` reads right for `sequential-pair`, `--single-server` and
+`rolling`, a rolling run starts no probe after `--total-time`, and a run
+started in the same second as another gets a directory of its own.
+
+### Added
+
+- **The sequential modes sample the receiving hosts' CPU** (IO-055). A
+  host's CPU was sampled only while its own run script ran, and in
+  `sequential-host` and `sequential-pair` only the round's sender runs it,
+  so no host was sampled while it received: a receive-side fault (every
+  receive interrupt on one core) never showed in these runs' CPU table,
+  and a `--single-server` target had no CPU log at all. Each host that
+  only receives in a round (the target, or each host the sender sends to)
+  now runs its run script as `<script> <start> '' receive`: it starts no
+  client, leaves the status file to its own rounds, and samples its CPU
+  for the same `DURATION + 4` seconds as the sender. That is one more ssh
+  session per receiver in each round; no round takes longer. README's CPU
+  sampling section has a table of which hosts are sampled, and when, in
+  each mode.
+
+### Fixed
+
+- **Every `sequential-pair` round's CPU samples and run log are kept**
+  (IO-054). A host's run script runs once per round, and each round
+  replaced its `cpu_<host>_<run-id>.log` and its `logs/run_<host>.log`, so
+  `cpu_summary.csv` described its last test only and a `[FAIL]` line from
+  an earlier round was lost. Each round now adds its samples to the CPU
+  log, and its session to the run log under a line naming the round
+  (`=== <time> <senders> -> <receivers> ===`); `distribute-scripts` removes
+  the run's CPU logs by name, so a re-run of a run id starts afresh.
+  `parse-cpu` reads every mpstat run in a log (it stopped at the first
+  `Average:`), and the `/proc/stat` fallback takes deltas within each
+  sampling run, never across the gap between two.
+- **`status` reads `sequential-pair` and `--single-server` runs right**
+  (IO-074). It read every run as `parallel`, so a `sequential-pair` host
+  read `DONE 1/2 tests` between its rounds, a `--single-server` sender
+  `DONE 1/2 tests` after its one test, and the target `NOT-STARTED`
+  throughout. `run-tests` now records the run's mode (and target) in
+  `.run_start` in the run directory as it starts; a `sequential-pair`
+  host between its rounds shows `WAITING n/N tests (between its rounds)`,
+  a sender owes `--host-flows` tests, and the target shows `TARGET
+  receiving from K host(s)` (`received` once the run has ended). A run
+  with no `.run_start` (an earlier version's) is read as `parallel`, as
+  before.
+- **`status` shows a finished `rolling` run as `DONE`** (IO-061). The
+  rolling loop wrote no status file, so each host read `RUNNING n tests
+  so far` until its work directory was removed, long after the run. The
+  loop now writes `START` and `DONE` lines as the run scripts do, and a
+  rolling host shows `RUNNING n tests so far`, then `DONE n tests`, with
+  no `/N`.
+- **A `rolling` host starts no probe after `--total-time`** (IO-073). The
+  loop looked at the clock before waiting for a free slot, not after, so
+  each host could start one more probe after the window had closed, and
+  the CPU sampler, which ran for exactly `--total-time`, missed the
+  probes at the end. The loop now looks again after the wait, a run lasts
+  at most `--total-time` plus the probes in flight at its end, and each
+  host's sampler runs until its last probe has finished. The start line
+  no longer calls the hosts' loops "probes". A short rolling run starts
+  fewer probes than before.
+- **Two runs started in the same second get a directory each** (IO-078).
+  A write-side command with no `--run-id` named its run after the clock,
+  to the second, and made the directory with `mkdir -p`, so a second
+  command in the same second (or straight after one that failed part
+  way) wrote into the first's run and `latest` pointed at the mix. The
+  run now takes the first free name of `<timestamp>`, `<timestamp>_2`,
+  `_3`, ..., claimed atomically, so two commands started together cannot
+  both have one. An explicit `--run-id` or `IPERF_RUN_ID` names its run as
+  before. A `--dry-run` claims no name: it still creates nothing under the
+  results directory (3.1.0).
+
+### Tests
+
+- `tests/test_parse_cpu.sh` (IO-054): a log holding two mpstat runs, and
+  two `/proc/stat` runs, is read whole, never taking a delta across the gap;
+  `tests/test_run_tests_modes.sh` keeps every `sequential-pair` round's
+  run-log lines, and `tests/test_distribute_scripts.sh` checks this run's
+  CPU logs are removed by name.
+- Two sandbox tests (IO-055): a receive-only host's CPU is sampled in the
+  sequential modes and in `--single-server`; the dispatch counts in
+  `tests/test_run_tests_modes.sh` count senders and receivers apart.
+- `tests/test_status_progress_and_hints.sh` (IO-074, IO-061): `WAITING`
+  between a `sequential-pair` host's rounds, the `--single-server` target's
+  `TARGET` line and its senders' expected counts, and a rolling host's
+  `RUNNING n tests so far` then `DONE n tests`.
+- Two sandbox tests (IO-073): no probe starts after `--total-time`, one
+  probe log per host in the ticket's case, and the sampler runs until the
+  last probe has finished.
+- `tests/test_path_flags.sh` (IO-078): two runs in the same second (a
+  stand-in `date`) get `<ts>` and `<ts>_2`, with `latest` and `status`
+  naming the second; four `create-scripts` started at once get a directory
+  each; an existing explicit run id is used as is; and a `--dry-run` with no
+  run id creates nothing under the results directory.
+- Two IO-001 mutation records in `tests/test_adversarial_mutations.sh`
+  follow the lines they cover.
+
 ## [3.4.0] - 2026-12-15
 
 `--bind` and `--server-bind`, fixed (shared_tools tickets IO-033, IO-039

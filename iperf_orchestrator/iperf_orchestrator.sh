@@ -50,7 +50,7 @@ PROG="${IPERF_ORCH_PROG:-$0}"
 
 # Reported by --version / the version subcommand. Keep in sync with the
 # version in pyproject.toml and iperf_orchestrator/__init__.py.
-ORCH_VERSION="3.4.0"
+ORCH_VERSION="3.5.0"
 # Copyright holder and license, mirroring the file header, LICENSE, and
 # pyproject.toml. --version prints these in the conventional GNU layout:
 # program + version on line 1 (so scripts can still parse it), then the
@@ -1047,7 +1047,24 @@ _default_run_id() { date '+%Y-%m-%d_%H-%M-%S'; }
 
 _ensure_run_id() {
     if [ -z "$RUN_ID" ]; then
-        RUN_ID="$(_default_run_id)"
+        # A run started in the same second as another (or after one that
+        # failed part way) gets a directory of its own: the first free name
+        # of <timestamp>, <timestamp>_2, _3, ..., claimed by a mkdir without
+        # -p, which only one of two commands started together can win
+        # (IO-078). An explicit --run-id addresses that run as before. A dry
+        # run claims nothing under RESULTS_BASE (IO-036).
+        local base n=1
+        base="$(_default_run_id)"
+        RUN_ID="$base"
+        if [ "${IPERF_DRY_RUN:-0}" != "1" ]; then
+            mkdir -p "$RESULTS_BASE" 2>/dev/null || true
+            until mkdir "$RESULTS_BASE/$RUN_ID" 2>/dev/null; do
+                [ -e "$RESULTS_BASE/$RUN_ID" ] || [ -L "$RESULTS_BASE/$RUN_ID" ] \
+                    || die "cannot create the run directory $RESULTS_BASE/$RUN_ID"
+                n=$((n + 1))
+                RUN_ID="${base}_$n"
+            done
+        fi
     fi
     RESULTS_DIR="$RESULTS_BASE/$RUN_ID"
     # A dry run leaves RESULTS_BASE and its latest link alone (IO-036): what
@@ -2161,14 +2178,21 @@ _run_log_pred() {
 #------------------------------------------------------------------------------
 # One live-progress line per host for the run named in $_PROGRESS_RUN_ID
 # (mx-style status ticker). Reads the host's own status file -- written by
-# the generated run script -- plus its per-test log count, so it works from
-# a second terminal while run-tests blocks in the first. NOT-STARTED covers
-# hosts the run never reached; the expected total (per-host directed edges
-# x host-flows) only holds for parallel/sequential modes, so it is shown
-# only when a status file exists (rolling mode has none and its log count
-# just grows).
+# the generated run script, or the rolling loop -- plus its per-test log
+# count, so it works from a second terminal while run-tests blocks in the
+# first. NOT-STARTED covers hosts the run never reached; the expected
+# total (per-host directed edges x host-flows) is shown only when a status
+# file exists. The run's mode, read by _status_once from the record
+# run-tests writes as it starts (IO-074), refines the reading: a
+# sequential-pair host's status file ends in DONE after each of its
+# rounds, so it is DONE only once its count is in or the run has ended,
+# and WAITING between rounds; a --single-server sender owes host-flows
+# tests, and the target, which sends none, is shown as the target. A
+# rolling host has no count to reach: RUNNING with its count so far until
+# its loop writes DONE (IO-061).
 _worker_run_progress() {
     local host="$1" run="$_PROGRESS_RUN_ID" expected="${_PROGRESS_EXPECTED:-}"
+    local mode="${_PROGRESS_MODE:-}" over="${_PROGRESS_OVER:-0}"
     # Pair grids give each host its own expected count (see _status_once).
     if [ -n "${_PROGRESS_EXPECTED_MAP[$host]:-}" ]; then
         expected="${_PROGRESS_EXPECTED_MAP[$host]}"
@@ -2195,6 +2219,17 @@ _worker_run_progress() {
         return 0
     fi
     [ "${IPERF_DRY_RUN:-0}" = "1" ] && { _dry_run_row "$host"; return 0; }
+    if [ -n "${_PROGRESS_TARGET:-}" ] && [ "$host" = "$_PROGRESS_TARGET" ]; then
+        case "$out" in
+            *'|'*INTERRUPTED*) printf '%-30s INTERRUPTED (the --single-server target)\n' "$host" ;;
+            *) if [ "$over" = 1 ]; then
+                   printf '%-30s TARGET    received from %s host(s)\n' "$host" "${_PROGRESS_SENDERS:-0}"
+               else
+                   printf '%-30s TARGET    receiving from %s host(s)\n' "$host" "${_PROGRESS_SENDERS:-0}"
+               fi ;;
+        esac
+        return 0
+    fi
     case "$out" in
         NOT-STARTED)
             printf '%-30s NOT-STARTED\n' "$host" ;;
@@ -2204,9 +2239,19 @@ _worker_run_progress() {
             [ -n "$expected" ] && [ -n "$last" ] && total="/$expected"
             case "$last" in
                 *INTERRUPTED*) printf '%-30s INTERRUPTED %s%s tests\n' "$host" "$logs" "$total" ;;
-                *DONE*) printf '%-30s DONE      %s%s tests\n' "$host" "$logs" "$total" ;;
+                *DONE*)
+                    if [ "$mode" = sequential-pair ] && [ "$over" != 1 ] \
+                       && [ -n "$expected" ] && [ "$logs" -lt "$expected" ] 2>/dev/null; then
+                        printf '%-30s WAITING   %s%s tests (between its rounds)\n' "$host" "$logs" "$total"
+                    else
+                        printf '%-30s DONE      %s%s tests\n' "$host" "$logs" "$total"
+                    fi ;;
                 '')     printf '%-30s RUNNING   %s tests so far\n' "$host" "$logs" ;;
-                *)      printf '%-30s RUNNING   %s%s tests   %s\n' "$host" "$logs" "$total" "$last" ;;
+                *)  if [ "$mode" = rolling ]; then
+                        printf '%-30s RUNNING   %s tests so far\n' "$host" "$logs"
+                    else
+                        printf '%-30s RUNNING   %s%s tests   %s\n' "$host" "$logs" "$total" "$last"
+                    fi ;;
             esac ;;
         '')
             printf '%-30s (no data)\n' "$host" ;;
@@ -2301,6 +2346,32 @@ _status_once() {
                 while IFS= read -r ph; do
                     [ -n "$ph" ] || continue
                     _PROGRESS_EXPECTED_MAP[$ph]=$(( ${GRID_TX_COUNT[$ph]:-0} * IPERF_HOST_FLOWS ))
+                done < <(read_servers)
+            fi
+            # The run's mode and --single-server target, as run-tests
+            # recorded them when the run started (IO-074); a run with no
+            # record is read as parallel. It has ended once .run_mode,
+            # written as it ends, is no older than the record.
+            local rec="$RESULTS_BASE/$prun/.run_start"
+            _PROGRESS_MODE="" _PROGRESS_TARGET="" _PROGRESS_SENDERS=0 _PROGRESS_OVER=0
+            if [ -f "$rec" ]; then
+                _PROGRESS_MODE=$(sed -n 's/^mode=//p' "$rec" | head -n 1)
+                _PROGRESS_TARGET=$(sed -n 's/^single_server=//p' "$rec" | head -n 1)
+                [ -f "$RESULTS_BASE/$prun/.run_mode" ] && ! [ "$rec" -nt "$RESULTS_BASE/$prun/.run_mode" ] \
+                    && _PROGRESS_OVER=1
+            fi
+            if [ "$_PROGRESS_MODE" = rolling ]; then
+                # Probes until --total-time is up: no count to reach.
+                _PROGRESS_EXPECTED=""
+                _PROGRESS_EXPECTED_MAP=()
+            elif [ -n "$_PROGRESS_TARGET" ]; then
+                # One test (x host-flows) for each sender, to the target.
+                _PROGRESS_EXPECTED=$IPERF_HOST_FLOWS
+                _PROGRESS_EXPECTED_MAP=()
+                local ph
+                while IFS= read -r ph; do
+                    [ -n "$ph" ] && [ "$ph" != "$_PROGRESS_TARGET" ] || continue
+                    pair_enabled "$ph" "$_PROGRESS_TARGET" && _PROGRESS_SENDERS=$((_PROGRESS_SENDERS + 1))
                 done < <(read_servers)
             fi
             echo
@@ -2700,6 +2771,11 @@ set -u
 
 START_TIME="\${1:-0}"
 SINGLE_TARGET="\${2:-}"
+# A third argument "receive" runs no clients: this host only receives in
+# this round of a sequential mode, so the script only samples its CPU for
+# the round (IO-055) and leaves its status file to its own rounds.
+RECEIVE_ONLY=0
+[ "\${3:-}" = receive ] && RECEIVE_ONLY=1
 SOURCE="$(_dqin "$src")"
 RUN_ID="$(_dqin "$RUN_ID")"
 PORT=$IPERF_PORT
@@ -2754,7 +2830,7 @@ esac
 BIND_ARG=""
 BIND_IP=""
 BIND_IFACE=""
-if [ -n "\$BIND_RAW" ]; then
+if [ -n "\$BIND_RAW" ] && [ "\$RECEIVE_ONLY" = 0 ]; then
     command -v ip >/dev/null 2>&1 || {
         echo "ERROR: \$SOURCE: --bind needs the 'ip' command, which is not on this host" >&2
         exit 1
@@ -2783,7 +2859,10 @@ fi
 # single target is given we still want its resolved conn IP (if --bind
 # was set), so look it up in the parallel TARGETS / TARGET_CONN_IPS
 # arrays and fall back to the target itself when nothing matches.
-if [ -n "\$SINGLE_TARGET" ]; then
+if [ "\$RECEIVE_ONLY" = 1 ]; then
+    run_targets=()
+    run_conn_ips=()
+elif [ -n "\$SINGLE_TARGET" ]; then
     run_targets=( "\$SINGLE_TARGET" )
     _single_conn="\$SINGLE_TARGET"
     for ((_i=0; _i<\${#TARGETS[@]}; _i++)); do
@@ -2801,7 +2880,7 @@ fi
 
 STATUS_FILE="iperf_run_\${SOURCE_SAFE}_\${RUN_ID}.status"
 
-echo "\$(date '+%F %T') START \$SOURCE -> \${run_targets[*]}" >> "\$STATUS_FILE"
+[ "\$RECEIVE_ONLY" = 1 ] || echo "\$(date '+%F %T') START \$SOURCE -> \${run_targets[*]}" >> "\$STATUS_FILE"
 
 # Start CPU sampling. We want to capture the test window plus a small tail
 # so the "after" baseline is visible. mpstat with -P ALL gives per-core
@@ -2813,7 +2892,9 @@ echo "\$(date '+%F %T') START \$SOURCE -> \${run_targets[*]}" >> "\$STATUS_FILE"
 # made deliberately distinguishable from mpstat's so the parser can tell
 # them apart. We always prepend a "# host=<original>" line so the parser
 # knows the unsanitized hostname even if the on-disk filename was
-# rewritten.
+# rewritten. Each run of this script adds its samples to the log, header
+# and all: in sequential-pair it runs once per target, and every round's
+# samples are kept (IO-054). distribute-scripts starts the log afresh.
 SAMPLE_DURATION=\$(( DURATION + $CPU_SAMPLE_TAIL ))
 cpu_log="cpu_\${SOURCE_SAFE}_\${RUN_ID}.log"
 cpu_pid=""
@@ -2830,7 +2911,7 @@ cpu_pid=""
             sleep 1
         done
     fi
-} > "\$cpu_log" 2>&1 &
+} >> "\$cpu_log" 2>&1 &
 cpu_pid=\$!
 
 # Even hosts with no client work still receive inbound traffic from their
@@ -2915,7 +2996,7 @@ if [ -n "\$cpu_pid" ]; then
     wait "\$cpu_pid" 2>/dev/null || true
 fi
 
-echo "\$(date '+%F %T') DONE" >> "\$STATUS_FILE"
+[ "\$RECEIVE_ONLY" = 1 ] || echo "\$(date '+%F %T') DONE" >> "\$STATUS_FILE"
 EOF
         chmod +x "$script" || die "create-scripts: could not make $script executable"
         vlog "  created $script (targets: ${#targets[@]})"
@@ -2960,15 +3041,18 @@ _worker_distribute_script() {
     # Only delete files belonging to this run-id so prior runs sharing
     # the same $REMOTE_DIR aren't collateral damage. The run id is quoted
     # as well: a '*' or a space in it must not widen what rm matches.
-    local rd h statuses=""
+    local rd h statuses="" cpus=""
     _sqin_to rd "$REMOTE_DIR"
     # This run's test logs, by _iorunlog (IO-009), and each listed host's
     # status file by its exact name: not iperf_run_*_<run-id>.status,
-    # which also matches a run whose id ends in _<run-id>.
+    # which also matches a run whose id ends in _<run-id>. Its CPU log
+    # too, by name: each run of the script adds to it (IO-054), so an
+    # earlier attempt at this run must not leave its samples there.
     while IFS= read -r h; do
         [ -n "$h" ] && statuses+=" $(_shq "iperf_run_$(_sanitize_host "$h")_${RUN_ID}.status")"
+        [ -n "$h" ] && cpus+=" $(_shq "cpu_$(_sanitize_host "$h")_${RUN_ID}.log")"
     done < <(read_servers)
-    local clean_run="( cd '$rd' && $(_run_log_pred)for _iof in iperf_test_*.log; do _iorunlog \"\$_iof\" && rm -f -- \"\$_iof\"; done; rm -f --$statuses ); "
+    local clean_run="( cd '$rd' && $(_run_log_pred)for _iof in iperf_test_*.log; do _iorunlog \"\$_iof\" && rm -f -- \"\$_iof\"; done; rm -f --$statuses$cpus ); "
     # The script goes to a temp name first and is then renamed over the
     # real one, after rm -f has removed whatever stood there: a symlink
     # planted at the run script's name is replaced, never followed (a
@@ -3130,6 +3214,19 @@ cmd_run_tests() {
     local n_hosts; n_hosts=$(read_servers | wc -l)
     [ "$n_hosts" -ge 2 ] || die "run-tests needs at least 2 hosts (got $n_hosts)"
     log "Mode: $mode  Run ID: $RUN_ID"
+    # What `status` needs to read a run's progress while it runs (IO-074):
+    # its mode and any --single-server target. .run_mode is written only
+    # when the run ends.
+    {
+        printf 'mode=%s\n' "$mode"
+        [ -z "$IPERF_SINGLE_SERVER" ] || printf 'single_server=%s\n' "$IPERF_SINGLE_SERVER"
+    } > "$RESULTS_DIR/.run_start"
+    # Rounds add to their hosts' run logs (IO-054): start this run's empty.
+    if [ "$mode" != rolling ]; then
+        while IFS= read -r h; do
+            [ -n "$h" ] && : > "$LOGS_DIR/run_$(_sanitize_host "$h").log"
+        done < <(read_servers)
+    fi
 
     case "$mode" in
         parallel)         _run_one_round "$(( $(date +%s) + START_DELAY ))" "" ;;
@@ -3197,6 +3294,19 @@ _run_rolling() {
         local hostlog="$LOGS_DIR/rolling_${src_safe}.log"
         # Its -v trace (fd 3) goes to this host's session log, as it always
         # has: the hosts' long snippets, traced at once, would interleave.
+        # The CPU sampler's bound: the window, plus one probe for those
+        # still running at its end (the test timeout, or duration + 30 with
+        # none) and a margin for the launch jitter. The loop stops it once
+        # its last probe has drained (IO-073). A host with no enabled peers
+        # samples the window only.
+        local sample_secs="$IPERF_TOTAL_TIME"
+        if [ -n "$peers" ]; then
+            if [ "$test_timeout" -gt 0 ]; then
+                sample_secs=$((IPERF_TOTAL_TIME + test_timeout + 3))
+            else
+                sample_secs=$((IPERF_TOTAL_TIME + IPERF_DURATION + 33))
+            fi
+        fi
         ssh_run "$src" "
             set -u
             $(_remote_dir_guard "$src" create)
@@ -3210,23 +3320,38 @@ _run_rolling() {
                 ''|*[!0-9]*) ;;
                 *) echo \"\$_sid\" > \"\$_sidf\" && trap 'rm -f \"\$_sidf\"' EXIT ;;
             esac
-            # Background CPU sampler running for the whole rolling window
-            # (mpstat if present, /proc/stat fallback otherwise). Same
-            # filename + header format as the parallel/sequential modes,
-            # so parse-cpu and make-heatmap consume it unchanged.
-            {
-                echo \"# host=$q_src\"
-                if command -v mpstat >/dev/null 2>&1; then
-                    LC_ALL=C S_TIME_FORMAT=ISO mpstat -P ALL 1 $IPERF_TOTAL_TIME 2>&1
-                else
-                    echo \"# fallback=proc_stat host=$q_src samples=$IPERF_TOTAL_TIME\"
-                    for _ in \$(seq 1 $IPERF_TOTAL_TIME); do
-                        date '+%F %T'
-                        head -n1 /proc/stat
-                        sleep 1
-                    done
-                fi
-            } > \"cpu_${q_safe}_$q_rid.log\" 2>&1 &
+            # Background CPU sampler (mpstat if present, /proc/stat
+            # fallback otherwise). Same filename + header format as the
+            # parallel/sequential modes, so parse-cpu and make-heatmap
+            # consume it unchanged. It samples until the last probe has
+            # drained, which can be up to one probe past the window, and is
+            # stopped then (IO-073). Started from a subshell, so the loop's
+            # waits see only its probes, and through exec, so cpu_pid is
+            # mpstat's own.
+            cpu_pid=\$( (
+                {
+                    echo \"# host=$q_src\"
+                    if command -v mpstat >/dev/null 2>&1; then
+                        LC_ALL=C S_TIME_FORMAT=ISO exec mpstat -P ALL 1 $sample_secs 2>&1
+                    else
+                        echo \"# fallback=proc_stat host=$q_src samples=$sample_secs\"
+                        for _ in \$(seq 1 $sample_secs); do
+                            date '+%F %T'
+                            head -n1 /proc/stat
+                            sleep 1
+                        done
+                    fi
+                } > \"cpu_${q_safe}_$q_rid.log\" 2>&1 < /dev/null &
+                echo \$!
+            ) )
+            # Stop it: only while that pid is still in this loop's session,
+            # never a process that has taken its number since.
+            _iostopcpu() {
+                _iops=\$(ps -o sid= -p \"\$cpu_pid\" 2>/dev/null | tr -d ' ')
+                [ -n \"\$_iops\" ] || _iops=\$(sed 's/.*) //' /proc/\$cpu_pid/stat 2>/dev/null | cut -d' ' -f4)
+                [ -n \"\$_sid\" ] && [ \"\$_iops\" = \"\$_sid\" ] && kill \"\$cpu_pid\" 2>/dev/null
+                return 0
+            }
             # Resolve --bind once for this host. The value is a substring
             # matched against 'ip -o -4 addr show'; the first matching
             # line's IPv4 is what we bind to.
@@ -3249,6 +3374,11 @@ _run_rolling() {
                 BIND_ARG=\"-B \$BIND_IP\"
                 echo \"[bind] $q_src: '\$BIND_RAW' -> iface=\$BIND_IFACE ip=\$BIND_IP\"
             fi
+            # This host's status file, as the run scripts keep theirs:
+            # START now, DONE once its loop has ended, so status can tell
+            # a finished rolling run from one still going (IO-061).
+            _stf=\"iperf_run_${q_safe}_$q_rid.status\"
+            echo \"\$(date '+%F %T') START $q_src rolling\" > \"\$_stf\"
             PEERS=( $peers )
             # Same hard per-test cap as the generated run scripts: a probe
             # that wedges on a dead peer must not eat the rolling window.
@@ -3266,7 +3396,9 @@ _run_rolling() {
             # would divide by zero at target-pick time.
             if [ \${#PEERS[@]} -eq 0 ]; then
                 echo \"[rolling] $q_src: no enabled outbound pairs; sampling CPU only\"
-                wait
+                sleep $IPERF_TOTAL_TIME
+                _iostopcpu
+                echo \"\$(date '+%F %T') DONE\" >> \"\$_stf\"
                 exit 0
             fi
             END_TIME=\$(( \$(date +%s) + $IPERF_TOTAL_TIME ))
@@ -3284,6 +3416,9 @@ _run_rolling() {
                     wait -n 2>/dev/null || wait
                     active=\$((active - 1))
                 done
+                # A slot can free after the window has closed: then start
+                # no more probes (IO-073).
+                [ \$(date +%s) -lt \$END_TIME ] || break
                 min=999999
                 cands=()
                 for t in \"\${PEERS[@]}\"; do
@@ -3331,12 +3466,15 @@ _run_rolling() {
                 ) &
                 active=\$((active + 1))
             done
-            # Drain any in-flight flows before returning.
+            # Drain any in-flight flows, then stop the sampler, which ran on
+            # for them (IO-073).
             wait
+            _iostopcpu
+            echo \"\$(date '+%F %T') DONE\" >> \"\$_stf\"
         " > "$hostlog" 2>&1 3>&1 &
         pids+=("$!")
     done
-    log "Launched ${#pids[@]} probes; running for ${IPERF_TOTAL_TIME}s..."
+    log "Rolling loops started on ${#pids[@]} host(s): new probes for ${IPERF_TOTAL_TIME}s, then the ones still running finish..."
     local pid
     for pid in "${pids[@]}"; do wait "$pid" || true; done
     # A dry run's commands went to the session logs with the trace: show them.
@@ -3372,26 +3510,62 @@ _run_all_to_one() {
 # the given start_time and (optional) single target. With no source list,
 # fan out to every host in the server list (this is what `parallel` mode
 # uses). With one source, run just it (sequential-host / sequential-pair).
+# A batch with named sources also runs the script of each host that only
+# receives in it -- the target, or each host a source sends to -- as
+# "receive": it samples that host's CPU for the round and starts no
+# client, so a receiving host's CPU is sampled as a sender's is (IO-055).
 _run_one_round() {
     local start_time="$1" target="$2"; shift 2
-    local sources=()
+    local sources=() receivers=() named=0 h s
     if [ "$#" -gt 0 ]; then
         sources=("$@")
+        named=1
+        if [ -n "$target" ]; then
+            receivers=("$target")
+        else
+            while IFS= read -r h; do
+                [ -n "$h" ] || continue
+                for s in "${sources[@]}"; do [ "$h" = "$s" ] && continue 2; done
+                for s in "${sources[@]}"; do
+                    pair_enabled "$s" "$h" && { receivers+=("$h"); break; }
+                done
+            done < <(read_servers)
+        fi
     else
-        local h
         while IFS= read -r h; do [ -n "$h" ] && sources+=("$h"); done < <(read_servers)
     fi
-    local pids=() src
+    local pids=() src r
+    # The receivers first, so their samplers are running when the
+    # senders' clients start.
+    for r in ${receivers[@]+"${receivers[@]}"}; do
+        local rsafe; rsafe=$(_sanitize_host "$r")
+        local rlog="$LOGS_DIR/run_${rsafe}.log"
+        printf '=== %s %s -> %s (receiving: CPU samples only) ===\n' "$(ts)" "${sources[*]}" "$r" >> "$rlog"
+        ssh_run "$r" "$(_remote_dir_guard "$r")$(_shq "$REMOTE_DIR/run_iperf_${rsafe}_${RUN_ID}.sh") $start_time '' receive" >> "$rlog" 2>&1 &
+        pids+=("$!")
+    done
     for src in "${sources[@]}"; do
         local safe; safe=$(_sanitize_host "$src")
         local hostlog="$LOGS_DIR/run_${safe}.log"
         local script="$REMOTE_DIR/run_iperf_${safe}_${RUN_ID}.sh"
         local arg=""
         [ -n "$target" ] && arg=" $(_shq "$target")"
+        # A host takes part in several rounds of a sequential mode (one
+        # per target in sequential-pair, one per sender it receives from):
+        # each round adds its session to the host's run log under a line
+        # naming the round, so every round's output is kept (IO-054);
+        # cmd_run_tests starts the run logs empty.
+        if [ "$named" = 1 ]; then
+            local to="$target"
+            [ -n "$to" ] || to="${receivers[*]+"${receivers[*]}"}"
+            printf '=== %s %s -> %s ===\n' "$(ts)" "$src" "${to:-(no targets)}" >> "$hostlog"
+        else
+            : > "$hostlog"
+        fi
         # REMOTE_DIR is checked again right before its script runs as the
         # SSH user (IO-003): a directory someone else can write to may
         # hold a script swapped in since distribute-scripts.
-        ssh_run "$src" "$(_remote_dir_guard "$src")$(_shq "$script") $start_time$arg" > "$hostlog" 2>&1 &
+        ssh_run "$src" "$(_remote_dir_guard "$src")$(_shq "$script") $start_time$arg" >> "$hostlog" 2>&1 &
         pids+=("$!")
     done
     local p
@@ -4078,11 +4252,14 @@ def parse_mpstat(path):
         s = line.strip()
         if not s:
             continue
-        # Skip the global "Linux ..." banner and the trailing "Average:" block
+        # Skip the "Linux ..." banner and the "Average:" block. A log may
+        # hold several mpstat runs one after the other (a sequential-pair
+        # host samples once per round, IO-054), each with its own banner
+        # and averages, so read on past them to the next run's samples.
         if s.startswith('Linux '):
             continue
         if s.startswith('Average:'):
-            break
+            continue
 
         toks = line.split()
         if len(toks) < len(header):
@@ -4166,21 +4343,25 @@ def parse_mpstat(path):
 def parse_proc_stat_fallback(path):
     """Parse the /proc/stat fallback. Each sample is a date line + the
     'cpu  ...' aggregate line. We compute deltas between samples. No
-    per-core data, so per-core fields stay blank."""
+    per-core data, so per-core fields stay blank. A log may hold several
+    sampling runs, each starting with its '# fallback=' line (one per
+    sequential-pair round, IO-054); deltas are taken within a run only,
+    never across the gap between two."""
     with open(path) as f:
         text = f.read()
 
     if "fallback=proc_stat" not in text:
         return None
 
-    cpu_lines = [l for l in text.splitlines() if l.startswith("cpu ")]
-    if len(cpu_lines) < 2:
-        return None
-
     # /proc/stat fields after "cpu": user nice system idle iowait irq
     # softirq steal guest guest_nice
-    samples = []
-    for line in cpu_lines:
+    runs = [[]]
+    for line in text.splitlines():
+        if line.startswith("# fallback=proc_stat") and runs[-1]:
+            runs.append([])
+            continue
+        if not line.startswith("cpu "):
+            continue
         parts = line.split()
         try:
             vals = [int(x) for x in parts[1:]]
@@ -4189,12 +4370,18 @@ def parse_proc_stat_fallback(path):
         # Pad to 10 if older kernel
         while len(vals) < 10:
             vals.append(0)
-        samples.append(vals)
+        runs[-1].append(vals)
+
+    pairs = []
+    for samples in runs:
+        pairs.extend(zip(samples, samples[1:]))
+    if not pairs:
+        return None
 
     total_pcts = []
     peak_sys = 0.0
     peak_user = 0.0
-    for prev, cur in zip(samples, samples[1:]):
+    for prev, cur in pairs:
         diff = [c - p for c, p in zip(cur, prev)]
         total = sum(diff)
         if total <= 0:
