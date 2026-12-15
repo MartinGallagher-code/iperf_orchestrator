@@ -30,24 +30,22 @@ def _default_environment() -> Dict[str, str]:
     When installed, this module lives under ``site-packages``; the script's
     own defaults (``RESULTS_BASE`` and the ``servers.txt`` fallback) resolve
     relative to *its* directory, which would drop results into the install
-    tree. Point them at the current working directory instead, but only when
-    the user hasn't already chosen a location via env var / flag.
+    tree. Point them at the current working directory instead.
+
+    They go in variables of their own, which the script uses only where it
+    would fall back to its own directory: after a flag, the user's own
+    ``RESULTS_BASE`` / ``IPERF_SERVERS`` and the plan's ``output=`` and
+    host lines (shared_tools IO-017). Setting ``RESULTS_BASE`` and
+    ``IPERF_SERVERS`` here made them beat the plan, which the script reads
+    as the user's own choice, so with this command a plan's ``output=``
+    never took effect and a named plan lost its hosts to ``./servers.txt``.
     """
     env = dict(os.environ)
     # Show a clean program name in the script's help/usage instead of the
     # bundled site-packages path.
     env.setdefault("IPERF_ORCH_PROG", "iperf-orchestrator")
-    env.setdefault("RESULTS_BASE", str(Path.cwd() / "results"))
-    if not env.get("IPERF_SERVERS"):
-        local_servers = Path.cwd() / "servers.txt"
-        # A plan file supplies its own host list, and the script treats
-        # IPERF_SERVERS as an explicit user choice that beats the plan --
-        # so only auto-point at servers.txt when no plan is present. The
-        # script itself loads ./iperf_plan.conf and says so on stderr
-        # (shared_tools IO-005); nothing here loads or names a plan.
-        local_plan = Path.cwd() / "iperf_plan.conf"
-        if local_servers.is_file() and not local_plan.is_file():
-            env["IPERF_SERVERS"] = str(local_servers)
+    env["IPERF_ORCH_DEFAULT_RESULTS_BASE"] = str(Path.cwd() / "results")
+    env["IPERF_ORCH_DEFAULT_SERVERS"] = str(Path.cwd() / "servers.txt")
     return env
 
 

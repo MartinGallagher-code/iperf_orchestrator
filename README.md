@@ -35,7 +35,13 @@ iperf_orchestrator` also works.
 
 When run as the installed command, results are written to `./results/` in your
 current working directory (and a `./servers.txt` there is picked up
-automatically if you don't pass `--servers`).
+automatically if you don't pass `--servers`). Both are only the defaults, in
+place of the script's own directory: a plan's `output=` and its host lines
+still win over them, as do `--output` / `RESULTS_BASE` and `--servers` /
+`IPERF_SERVERS`. Up to 2.13.2 the installed command set `RESULTS_BASE` and
+`IPERF_SERVERS` itself, so a plan's `output=` never took effect, and a plan
+named with `--plan` or `IPERF_PLAN` in a directory that also held a
+`servers.txt` was run on the hosts in `servers.txt`.
 
 ### From a source checkout
 
@@ -230,7 +236,8 @@ is `CLI flag > env var > plan file > built-in default`, so a one-off
 preserves any setting you don't override.
 
 Three more keys are read if you add them by hand, though `gen` does not write
-them: `ssh_jobs=`, `start_delay=` and `output=` (the results directory). Values
+them: `ssh_jobs=`, `start_delay=` and `output=` (the results directory; it
+beats the installed command's `./results` default too). Values
 cannot contain whitespace.
 
 **When a plan is loaded.** Every command loads `./iperf_plan.conf` from the
@@ -285,8 +292,8 @@ IPERF_DURATION=60 ./iperf-orchestrator.sh all          # env var still works
 |---|---|---|---|
 | `IPERF_PLAN` | `--plan` | `./iperf_plan.conf` when it exists | plan file written by `gen` |
 | `IPERF_MODE` | *(plan `mode=` key)* | `parallel` | default run mode when none is passed |
-| `IPERF_SERVERS` | `--servers`, `-s` | plan hosts, else `<script-dir>/servers.txt` | server list path |
-| `RESULTS_BASE` | `--output`, `-o` | `<script-dir>/results` | base directory for run subdirs |
+| `IPERF_SERVERS` | `--servers`, `-s` | plan hosts, else `<script-dir>/servers.txt` (`./servers.txt` for the installed command) | server list path |
+| `RESULTS_BASE` | `--output`, `-o` | plan `output=`, else `<script-dir>/results` (`./results` for the installed command) | base directory for run subdirs |
 | `IPERF_RUN_ID` | `--run-id` | auto-timestamp on write; `latest` symlink on read | which run subdir to address: letters, digits, `.`, `_` and `-` (see **Values that are refused**) |
 | `IPERF_PORT` | `--port` | `5001` | iperf2 listening port |
 | `IPERF_DURATION` | `--duration`, `-d` | `10` | seconds per test |

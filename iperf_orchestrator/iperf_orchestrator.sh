@@ -208,7 +208,12 @@ fi
 #------------------------------------------------------------------------------
 # Configuration (override via env vars; CLI flags below win over env vars)
 #------------------------------------------------------------------------------
-RESULTS_BASE="${RESULTS_BASE:-$SCRIPT_DIR/results}"
+# The installed command (cli.py) runs this script from site-packages and
+# passes ./results and ./servers.txt as IPERF_ORCH_DEFAULT_RESULTS_BASE and
+# IPERF_ORCH_DEFAULT_SERVERS: defaults in place of the script's directory,
+# so a flag, the user's own variable and the plan all still beat them
+# (shared_tools IO-017).
+RESULTS_BASE="${RESULTS_BASE:-${IPERF_ORCH_DEFAULT_RESULTS_BASE:-$SCRIPT_DIR/results}}"
 SERVER_LIST_FILE="${IPERF_SERVERS:-}"   # set by --servers, env var, or default lookup
 RUN_ID="${IPERF_RUN_ID:-}"              # set by --run-id / IPERF_RUN_ID; auto-generated for create-scripts
 _RUN_ID_EXPLICIT=0                      # 1 when the user asked for a specific run-id; otherwise follow 'latest'
@@ -880,12 +885,15 @@ _resolve_existing_run() {
 }
 
 # Server list resolution. Priority: --servers / IPERF_SERVERS env; else
-# look for "servers.txt" next to the script. Read commands also accept
-# the file passed via the global flag.
+# the plan's hosts; else "servers.txt" next to the script (in the current
+# directory for the installed command, which passes it as
+# IPERF_ORCH_DEFAULT_SERVERS). Read commands also accept the file passed
+# via the global flag.
+_DEFAULT_SERVERS="${IPERF_ORCH_DEFAULT_SERVERS:-$SCRIPT_DIR/servers.txt}"
 _resolve_server_list() {
     if [ -z "$SERVER_LIST_FILE" ]; then
-        if [ -f "$SCRIPT_DIR/servers.txt" ]; then
-            SERVER_LIST_FILE="$SCRIPT_DIR/servers.txt"
+        if [ -f "$_DEFAULT_SERVERS" ]; then
+            SERVER_LIST_FILE="$_DEFAULT_SERVERS"
         fi
     fi
 }
@@ -1509,7 +1517,7 @@ GLOBAL FLAGS (override env vars; both --flag value and --flag=value work):
                                precedence: CLI flag > env var > plan > default.
     --servers, -s FILE         Server list file: one IP/host per line; '#' comments OK
                                (default: \$IPERF_SERVERS env, else the plan file's
-                               hosts, else $SCRIPT_DIR/servers.txt). A host is
+                               hosts, else $_DEFAULT_SERVERS). A host is
                                letters, digits, . _ : % -, an IPv6 address
                                optionally in [ ]; any other entry is refused
                                before any host is contacted
