@@ -323,8 +323,18 @@ SHIM
         assert_contains "$RUN_OUT" "--server-bind 'eth0': no interface matched on host(s): h2." "$cmd" || return 1
         assert_eq "" "$(cat "$SANDBOX_ROOT/iperf_clients.log")" "$cmd: no test should have run: $RUN_OUT" || return 1
     done
-    # run stops sooner, at h2's start-servers.
-    orch --bind mlx5 --server-bind eth0 --start-delay 0 --duration 1 run
+    # run stops sooner, at h2's start-servers. Its doctor comes first and
+    # wants numpy and matplotlib: where they are missing (the Python 3.6
+    # job), empty stand-ins on PYTHONPATH let it pass, and nothing else
+    # imports them before start-servers stops the run.
+    local pp="${PYTHONPATH:-}"
+    if ! "${PYTHON_BIN:-python3}" -c 'import numpy, matplotlib' 2>/dev/null; then
+        mkdir -p "$TEST_TMPDIR/pystubs/numpy" "$TEST_TMPDIR/pystubs/matplotlib"
+        : > "$TEST_TMPDIR/pystubs/numpy/__init__.py"
+        : > "$TEST_TMPDIR/pystubs/matplotlib/__init__.py"
+        pp="$TEST_TMPDIR/pystubs${pp:+:$pp}"
+    fi
+    PYTHONPATH="$pp" orch --bind mlx5 --server-bind eth0 --start-delay 0 --duration 1 run
     assert_ne 0 "$RUN_RC" "run: $RUN_OUT" || return 1
     assert_contains "$RUN_OUT" "ERROR: h2: --server-bind: no interface matched 'eth0'" "run" || return 1
     assert_eq "" "$(cat "$SANDBOX_ROOT/iperf_clients.log")" "run: no test should have run: $RUN_OUT" || return 1
