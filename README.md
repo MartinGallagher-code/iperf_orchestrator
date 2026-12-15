@@ -687,6 +687,10 @@ column (`test_start`, `filename`) got a stray `\r`; `make-pivot`,
   pivot); a key above the grid says which is which, and with cell labels each
   carries the pivot's mark. The title says `full-mesh` only when the pivot's
   does.
+- The title's mode and duration describe the run (its `.run_mode`, and the
+  `duration_s` most of the CSV's rows have), as the pivot's header does, not
+  the settings in force when the picture is drawn; `duration=?` when the CSV
+  has none. The title is also stored in the PNG's metadata (`Title`).
 - The bar chart underneath ranks hosts by mean outgoing Mbps with peak CPU% labeled when available
 
 ### `results-summary`

@@ -4436,23 +4436,23 @@ cmd_make_heatmap() {
     [ -f "$csv" ] || die "No CSV; run: $PROG parse-csv"
     log "Rendering heatmap + bar chart -> $png"
 
-    local meta_run_at meta_mode meta_duration
+    # The duration in the title comes from the CSV, as in make-pivot's
+    # header, not from the --duration in force now.
+    local meta_run_at meta_mode
     meta_run_at="$(date '+%F %T %z')"
     meta_mode="(unknown)"
     [ -f "$RESULTS_DIR/.run_mode" ] && meta_mode=$(cat "$RESULTS_DIR/.run_mode")
-    meta_duration="$IPERF_DURATION"
 
     "$PYTHON_BIN" - "$csv" "$png" "$cpu_csv" \
-        "$meta_run_at" "$meta_mode" "$meta_duration" <<'PYEOF'
+        "$meta_run_at" "$meta_mode" <<'PYEOF'
 import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]  # PY_NO_CWD (IO-010)
 import csv, sys, os
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 in_csv, out_png = sys.argv[1], sys.argv[2]
 cpu_csv = sys.argv[3] if len(sys.argv) > 3 else ""
 meta_run_at = sys.argv[4] if len(sys.argv) > 4 else ""
 meta_mode   = sys.argv[5] if len(sys.argv) > 5 else ""
-meta_dur    = sys.argv[6] if len(sys.argv) > 6 else ""
 
 # Load CPU peaks per host if cpu_summary.csv is available. Used to overlay
 # "peak X%" annotations on the bar chart.
@@ -4486,6 +4486,7 @@ mat = defaultdict(dict)
 sources, targets = set(), set()
 acc = defaultdict(lambda: defaultdict(list))   # (start_epoch|None, duration, mbps)
 attempts = defaultdict(lambda: defaultdict(int))  # rows per cell, with a number or not
+_dur_vals = []   # duration_s of every row; the title gives the most common
 
 def _ts(s):
     # iperf2 -y C emits "YYYYMMDDHHMMSS" with an optional ".fff"
@@ -4543,6 +4544,7 @@ with open(in_csv) as f:
             continue
         sources.add(s); targets.add(t)
         attempts[s][t] += 1
+        _dur_vals.append(row.get("duration_s", ""))
         v = row.get("mbps") or ""
         try:
             f_v = float(v) if v != "" else None
@@ -4563,6 +4565,11 @@ for s in acc:
             continue
         # Concurrent flows sum; repeated probes of the same pair average.
         mat[s][t] = _cell_value(vs)
+
+# The run's duration, as make-pivot's header gives it: the value most rows
+# have in duration_s, or "?" when none has one.
+_durs = [v for v in _dur_vals if v not in (None, "", "0")]
+meta_dur = Counter(_durs).most_common(1)[0][0] if _durs else "?"
 
 hosts = sorted(sources | targets)
 n = len(hosts)
@@ -4679,7 +4686,7 @@ if meta_run_at or meta_mode or meta_dur:
     meta_bits = []
     if meta_run_at: meta_bits.append(meta_run_at)
     if meta_mode:   meta_bits.append(f"mode={meta_mode}")
-    if meta_dur:    meta_bits.append(f"duration={meta_dur}s")
+    if meta_dur:    meta_bits.append(f"duration={meta_dur}s" if meta_dur != "?" else "duration=?")
     title_main = title_main + "\n" + " | ".join(meta_bits)
 ax_heat.set_title(title_main, pad=22)
 

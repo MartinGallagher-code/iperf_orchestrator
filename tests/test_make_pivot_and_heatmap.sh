@@ -477,6 +477,32 @@ test_make_heatmap_title_says_partial_mesh() {
     assert_contains "$title" "partial mesh: 5 of 6 directions" || return 1
 }
 
+test_make_heatmap_title_duration_comes_from_the_csv() {
+    # IO-056: a 10-second run drawn again with --duration 60 in force. The
+    # title gives the run's duration (as make-pivot's header does), not
+    # the setting; a CSV with no duration gives "?", not the setting.
+    if ! have_heatmap_libs; then
+        echo "    SKIP test_make_heatmap_title_duration_comes_from_the_csv: matplotlib/numpy not installed"
+        return 0
+    fi
+    prep_csv
+    local csv="$RESULTS_BASE/$IPERF_RUN_ID/iperf_results.csv"
+    local png="$RESULTS_BASE/$IPERF_RUN_ID/iperf_heatmap.png" title
+    run_orch --duration 60 make-heatmap
+    assert_status 0 "$RUN_RC" || return 1
+    title=$(png_title "$png")
+    assert_contains "$title" "duration=10s" "the run's duration" || return 1
+    assert_not_contains "$title" "duration=60s" "not the --duration in force" || return 1
+
+    # No duration_s in any row.
+    sed -i 's/^\(20260101120000,[a-c],[a-c],OK,TCP\),10,/\1,,/' "$csv"
+    IPERF_DURATION=60 run_orch make-heatmap
+    assert_status 0 "$RUN_RC" || return 1
+    title=$(png_title "$png")
+    assert_contains "$title" "duration=?" "no duration in the CSV" || return 1
+    assert_not_contains "$title" "duration=60" || return 1
+}
+
 test_make_heatmap_missing_dependency_message() {
     # The wrapper now propagates the embedded Python's exit code, so
     # we expect a non-zero status, the dep-missing diagnostic, no PNG,
@@ -519,6 +545,7 @@ run_test test_make_pivot_no_source_bindings_section_when_unused
 run_test test_make_heatmap_requires_csv
 run_test test_make_heatmap_produces_png_or_skips_cleanly
 run_test test_make_heatmap_title_says_partial_mesh
+run_test test_make_heatmap_title_duration_comes_from_the_csv
 run_test test_make_heatmap_missing_dependency_message
 
 report_tests
