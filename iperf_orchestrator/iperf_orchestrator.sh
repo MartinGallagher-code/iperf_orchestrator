@@ -1036,6 +1036,14 @@ SCRIPTS_DIR="${SCRIPTS_DIR:-}"
 #------------------------------------------------------------------------------
 # Logging
 #------------------------------------------------------------------------------
+# The -v trace (vlog) goes to file descriptor 3: this invocation's own error
+# output, whatever a caller has done with 1 and 2 (IO-030). A host's answer
+# is read from ssh_run's standard output, its error output thrown away, and
+# a test round's output goes to that host's log; the trace was on the
+# standard output and became part of both. parallel_hosts gives each worker
+# a buffer of its own for it, replayed in server-list order, and ssh and scp
+# run with fd 3 closed, so nothing they leave running holds it open.
+exec 3>&2
 ts()    { date '+%Y-%m-%d %H:%M:%S'; }
 _log_to_file() {
     # Append to $LOGS_DIR/orchestrator.log only if a write command has
@@ -1053,7 +1061,7 @@ log() {
 vlog() {
     local line="[$(ts)] $*"
     _log_to_file "$line"
-    [ "${IPERF_VERBOSITY:-1}" -ge 2 ] && echo "$line"
+    [ "${IPERF_VERBOSITY:-1}" -ge 2 ] && echo "$line" >&3
     return 0
 }
 warn()  { local line="[$(ts)] WARN: $*";  _log_to_file "$line"; echo "$line" >&2; }
@@ -1242,7 +1250,7 @@ ssh_run() {
         return 0
     fi
     # shellcheck disable=SC2086
-    ssh $SSH_BATCH_OPTS -- "$SSH_USER@$(_ssh_host "$host")" "$@"
+    ssh $SSH_BATCH_OPTS -- "$SSH_USER@$(_ssh_host "$host")" "$@" 3>&-
 }
 
 scp_to() {
@@ -1257,7 +1265,7 @@ scp_to() {
             return 0
         fi
         # shellcheck disable=SC2086
-        ssh $SSH_BATCH_OPTS -- "$SSH_USER@$(_ssh_host "$host")" "$cmd" < "$src"
+        ssh $SSH_BATCH_OPTS -- "$SSH_USER@$(_ssh_host "$host")" "$cmd" < "$src" 3>&-
         return
     fi
     local sh; sh=$(_scp_host "$host")
@@ -1267,7 +1275,7 @@ scp_to() {
         return 0
     fi
     # shellcheck disable=SC2086
-    scp $SSH_BATCH_OPTS -- "$src" "$SSH_USER@$sh:$dst" >/dev/null
+    scp $SSH_BATCH_OPTS -- "$src" "$SSH_USER@$sh:$dst" >/dev/null 3>&-
 }
 
 scp_from() {
@@ -1281,7 +1289,7 @@ scp_from() {
             return 0
         fi
         # shellcheck disable=SC2086
-        ssh $SSH_BATCH_OPTS -- "$SSH_USER@$(_ssh_host "$host")" "$cmd" > "$dst" 2>/dev/null \
+        ssh $SSH_BATCH_OPTS -- "$SSH_USER@$(_ssh_host "$host")" "$cmd" > "$dst" 2>/dev/null 3>&- \
             || { rm -f -- "$dst"; return 1; }
         return 0
     fi
@@ -1292,7 +1300,7 @@ scp_from() {
         return 0
     fi
     # shellcheck disable=SC2086
-    scp $SSH_BATCH_OPTS -- "$SSH_USER@$sh:$src" "$dst" >/dev/null 2>&1
+    scp $SSH_BATCH_OPTS -- "$SSH_USER@$sh:$src" "$dst" >/dev/null 2>&1 3>&-
 }
 
 #------------------------------------------------------------------------------
@@ -1303,7 +1311,9 @@ scp_from() {
 #   list, with at most $IPERF_SSH_JOBS concurrent workers. Each worker's stdout
 #   and stderr are captured to a per-host buffer and replayed in original
 #   server-list order after all workers finish, so output stays readable
-#   even when 100 hosts are running in parallel.
+#   even when 100 hosts are running in parallel. A worker's -v trace (fd 3)
+#   has a buffer of its own, replayed to fd 3 just before that host's
+#   output (IO-030).
 #
 #   Workers are subshells of this script and can call log()/warn(), use
 #   ssh_run / scp_to / scp_from, etc. log() still appends to the central
@@ -1354,7 +1364,7 @@ parallel_hosts() {
             running=$((running - 1))
         fi
         (
-            "$fn" "${hosts[$i]}" > "$tmpdir/$i.out" 2>&1
+            "$fn" "${hosts[$i]}" > "$tmpdir/$i.out" 2>&1 3> "$tmpdir/$i.trace"
             echo $? > "$tmpdir/$i.rc"
         ) &
         pids+=("$!")
@@ -1365,6 +1375,7 @@ parallel_hosts() {
     wait "${pids[@]}"
 
     for ((i=0; i<n; i++)); do
+        [ -s "$tmpdir/$i.trace" ] && cat "$tmpdir/$i.trace" >&3
         [ -s "$tmpdir/$i.out" ] && cat "$tmpdir/$i.out"
         local rc
         rc=$(cat "$tmpdir/$i.rc" 2>/dev/null)
@@ -1440,7 +1451,7 @@ _resolve_peer_bind_ips() {
                 _line=\$(ip -o -4 addr show 2>/dev/null | grep -- \"\$BIND_RAW\" | head -n1)
                 [ -n \"\$_line\" ] || exit 1
                 echo \"\$_line\" | awk '{print \$4}' | cut -d/ -f1
-            " > "$tmpdir/$i.ip" 2>/dev/null
+            " > "$tmpdir/$i.ip" 2>/dev/null 3> "$tmpdir/$i.trace"
         ) &
         running=$((running + 1))
     done
@@ -1448,6 +1459,8 @@ _resolve_peer_bind_ips() {
 
     local missing=() noip=() ip
     for ((i=0; i<n; i++)); do
+        # The -v trace, in server-list order; never part of the address.
+        [ -s "$tmpdir/$i.trace" ] && cat "$tmpdir/$i.trace" >&3
         ip=$(tr -d '[:space:]' < "$tmpdir/$i.ip" 2>/dev/null)
         if [ "$ip" = NO-IP ]; then
             noip+=("${hosts[$i]}")
@@ -1694,7 +1707,7 @@ GLOBAL FLAGS (override env vars; both --flag value and --flag=value work):
                                data-plane NIC; give it a different PATTERN
                                to put the daemons on another NIC.
     --dry-run, -n              print SSH/SCP commands without executing them
-    --verbose, -v              also print every ssh/scp invocation
+    --verbose, -v              also trace every ssh/scp invocation (on stderr)
     --quiet, -q                suppress non-WARN/ERROR log lines
     --start-delay SECONDS      synchronized-start lead time (default $START_DELAY)
     --ssh-user, -u USER        SSH login user (default $SSH_USER); letters,
@@ -2954,6 +2967,8 @@ _run_rolling() {
         q_src=$(_dqin "$src"); q_safe=$(_dqin "$src_safe"); q_rid=$(_dqin "$RUN_ID")
         _sqin_to rd "$REMOTE_DIR"
         local hostlog="$LOGS_DIR/rolling_${src_safe}.log"
+        # Its -v trace (fd 3) goes to this host's session log, as it always
+        # has: the hosts' long snippets, traced at once, would interleave.
         ssh_run "$src" "
             set -u
             $(_remote_dir_guard "$src" create)
@@ -3090,7 +3105,7 @@ _run_rolling() {
             done
             # Drain any in-flight flows before returning.
             wait
-        " > "$hostlog" 2>&1 &
+        " > "$hostlog" 2>&1 3>&1 &
         pids+=("$!")
     done
     log "Launched ${#pids[@]} probes; running for ${IPERF_TOTAL_TIME}s..."

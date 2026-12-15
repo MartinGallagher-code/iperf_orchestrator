@@ -345,7 +345,7 @@ IPERF_DURATION=60 ./iperf-orchestrator.sh all          # env var still works
 | `IPERF_BIND` | `--bind`, `-B` | *(unset)* | run the tests over the NIC matching this pattern instead of the login address (see the `--bind` section below) |
 | `IPERF_SERVER_BIND` | `--server-bind` | the `--bind` pattern | bind each `iperf -s` daemon to its matching NIC too |
 | `IPERF_DRY_RUN` | `--dry-run`, `-n` | `0` | `1` prints SSH/SCP commands instead of executing; `0` or `1` only |
-| `IPERF_VERBOSITY` | `--verbose`/`-v`, `--quiet`/`-q` | `1` | `-v` prints every ssh/scp invocation; `-q` suppresses non-WARN/ERROR logs |
+| `IPERF_VERBOSITY` | `--verbose`/`-v`, `--quiet`/`-q` | `1` | `-v` traces every ssh/scp invocation on the error output; `-q` suppresses non-WARN/ERROR logs |
 | `SSH_USER` | `--ssh-user`, `-u` | `$USER` | SSH login user: letters, digits, `.`, `_`, `@` and `-` (see **Values that are refused**) |
 | `START_DELAY` | `--start-delay` | `30` | seconds in the future to schedule the synchronized start |
 | `REMOTE_DIR` | `--remote-dir` | `/tmp/iperf_orchestrator` | remote working dir; every remote-side file embeds `<host>_<run-id>`, and `cleanup`, `clean`, `all` and `run` delete only those files and then the directory: they refuse an empty value, `/`, a top-level directory, a value starting with `~`, one with a `..` component, the login directory, a home directory, and a directory holding anything the tool did not write (see **Shared-FS safety**); a relative path is relative to the SSH user's login directory. Before writing to it or running a script from it, each host checks that it is a real directory (not a symlink), owned by the SSH user and not writable by group or others, and fails if not; a new one is created mode `700` |
@@ -480,7 +480,9 @@ Since 2.9.0 a host failure shows in the exit status, not only in a `WARN` line, 
 
 #### `--dry-run`, `--verbose`, `--quiet`
 
-`--dry-run` prints every SSH/SCP command without executing — useful for inspecting what `all` would do before unleashing it on a fleet. `--verbose` echoes every ssh/scp invocation as it runs; `--quiet` drops normal INFO logs and keeps only WARN/ERROR.
+`--dry-run` prints every SSH/SCP command without executing — useful for inspecting what `all` would do before unleashing it on a fleet. `--verbose` traces every ssh/scp invocation as it runs, on the error output and in the run's `orchestrator.log`; `--quiet` drops normal INFO logs and keeps only WARN/ERROR.
+
+The trace never goes to the standard output, so it is never read as part of a host's answer: `check-iperf`, `check-servers` and `status` print the same tables with `-v` as without it, and `--bind` looks up the same peer addresses. In a fan-out each host's trace is shown just before that host's lines; in `rolling` mode it goes to the host's session log (`logs/rolling_<host>.log`). Up to 2.13.2 the trace went to the standard output, where those commands took it in: `check-servers` said every host was `RUNNING`, and with `--bind` every run script was given the trace as its peers' addresses.
 
 <!-- docs:end -->
 ---
