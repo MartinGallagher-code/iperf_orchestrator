@@ -11,6 +11,7 @@ paths that would otherwise point inside the install location.
 
 import os
 import shutil
+import signal
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -49,6 +50,14 @@ def _default_environment() -> Dict[str, str]:
     return env
 
 
+def _restore_default_signals() -> None:
+    """Set SIGPIPE and SIGXFSZ (where the platform has them) to SIG_DFL."""
+    for name in ("SIGPIPE", "SIGXFSZ"):
+        signum = getattr(signal, name, None)
+        if signum is not None:
+            signal.signal(signum, signal.SIG_DFL)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     """Run the bundled orchestrator, forwarding ``argv`` to it.
 
@@ -74,6 +83,16 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     env = _default_environment()
     cmd = [bash, str(script), *args]
+
+    # Python starts with SIGPIPE (and SIGXFSZ) ignored, and an ignored
+    # signal stays ignored across exec; bash cannot undo that for itself.
+    # The script and everything it runs would then get EPIPE instead of
+    # SIGPIPE when a reader goes away: `iperf-orchestrator hints | head`
+    # printed a "write error: Broken pipe" line for every line it could not
+    # write, and the tool's own `... | head -n1` pipelines printed
+    # "grep: write error" now and then. Put both back to their default
+    # action, as a shell would start the script (shared_tools IO-043).
+    _restore_default_signals()
 
     # Replace this process so signals and the exit code pass straight through.
     try:

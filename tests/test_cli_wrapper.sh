@@ -11,6 +11,10 @@
 # Its defaults (./results, ./servers.txt) lose to the plan's output= and
 # host lines (shared_tools IO-017): 2.13.2 set RESULTS_BASE and
 # IPERF_SERVERS, which the script reads as the user's own choice.
+#
+# It runs the script with SIGPIPE and SIGXFSZ at their default actions
+# (IO-043): Python starts with them ignored, and 2.13.2 exec'd bash so, so a
+# pipe into head printed "write error: Broken pipe" lines.
 
 set -u
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -113,6 +117,49 @@ test_the_installed_command_and_the_script_agree() {
     done
 }
 
+# The script gets SIGPIPE: cut off by a reader that has gone, it stops
+# quietly, as when it is run directly. The reader here is gone before the
+# first write; 2.13.2 printed a "cat: write error: Broken pipe" line and one
+# "echo: write error" line for each line after it.
+test_a_closed_pipe_prints_no_write_errors() {
+    command -v python3 >/dev/null || { echo "  (no python3; skipped)"; return 0; }
+    four_and_two || return 1
+    local err="$TEST_TMPDIR/err"
+    (cd "$WORK" && { sleep 1; PYTHONPATH="$REPO_ROOT" python3 -m iperf_orchestrator hints; } 2>"$err" | true)
+    assert_not_contains "$(cat "$err")" "Broken pipe" "hints into a closed pipe: $(cat "$err")" || return 1
+    (cd "$WORK" && PYTHONPATH="$REPO_ROOT" python3 -m iperf_orchestrator hints 2>"$err" | head -n 1 >/dev/null)
+    assert_not_contains "$(cat "$err")" "Broken pipe" "hints | head -n 1: $(cat "$err")" || return 1
+    install_fake_ssh
+    (cd "$WORK" && PATH="$FAKE_BIN:$PATH" PYTHONPATH="$REPO_ROOT" python3 -m iperf_orchestrator \
+        --servers servers.txt check-servers 2>"$err" | head -n 1 >/dev/null)
+    assert_not_contains "$(cat "$err")" "Broken pipe" "check-servers | head -n 1: $(cat "$err")" || return 1
+}
+
+# cli.main sets them before it execs bash (os.execvpe stubbed out here).
+test_main_restores_sigpipe_before_exec() {
+    command -v python3 >/dev/null || { echo "  (no python3; skipped)"; return 0; }
+    local out
+    out=$(cd "$TEST_TMPDIR" && python3 - "$REPO_ROOT" <<'PY'
+import os, signal, sys
+sys.path.insert(0, sys.argv[1])
+from iperf_orchestrator import cli
+seen = []
+def fake_execvpe(path, args, env):
+    seen.append((signal.getsignal(signal.SIGPIPE), signal.getsignal(signal.SIGXFSZ)))
+os.execvpe = fake_execvpe
+signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+rc = cli.main(["version"])
+print("rc=%d calls=%d" % (rc, len(seen)))
+print("SIGPIPE " + ("SIG_DFL" if seen and seen[0][0] == signal.SIG_DFL else "not SIG_DFL"))
+print("SIGXFSZ " + ("SIG_DFL" if seen and seen[0][1] == signal.SIG_DFL else "not SIG_DFL"))
+PY
+)
+    assert_contains "$out" "rc=0 calls=1" || return 1
+    assert_contains "$out" "SIGPIPE SIG_DFL" || return 1
+    assert_contains "$out" "SIGXFSZ SIG_DFL" || return 1
+}
+
 CLI_TESTS=(
     test_a_named_plan_keeps_its_hosts_and_output
     test_a_plan_named_by_iperf_plan_keeps_its_hosts_and_output
@@ -120,6 +167,8 @@ CLI_TESTS=(
     test_without_a_plan_the_defaults_are_the_current_directory
     test_flags_and_variables_still_beat_the_plan
     test_the_installed_command_and_the_script_agree
+    test_a_closed_pipe_prints_no_write_errors
+    test_main_restores_sigpipe_before_exec
 )
 for t in "${CLI_TESTS[@]}"; do
     [ -n "${CLI_ONLY:-}" ] && [ "$t" != "$CLI_ONLY" ] && continue
