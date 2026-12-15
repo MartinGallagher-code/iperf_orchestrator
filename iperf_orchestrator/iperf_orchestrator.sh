@@ -3479,8 +3479,10 @@ cols = ["timestamp","source","target","status","protocol","duration_s",
         "src_port","dst_port","pair_a","pair_b","filename","error",
         "test_start","bandwidth"]
 
+# Lines end in LF alone, like every other file the tool writes; csv's
+# default is CRLF (IO-059). Readers take either.
 with open(out_csv, "w", newline="") as f:
-    w = csv.DictWriter(f, fieldnames=cols)
+    w = csv.DictWriter(f, fieldnames=cols, lineterminator="\n")
     w.writeheader()
     w.writerows(rows)
 
@@ -3777,8 +3779,10 @@ if active:
     if dropped:
         print(f"Filtered {dropped} host(s) not in current servers.txt", file=sys.stderr)
 
+# Lines end in LF alone, like every other file the tool writes; csv's
+# default is CRLF (IO-059). Readers take either.
 with open(out_csv, "w", newline="") as f:
-    w = csv.DictWriter(f, fieldnames=cols)
+    w = csv.DictWriter(f, fieldnames=cols, lineterminator="\n")
     w.writeheader()
     w.writerows(rows)
 

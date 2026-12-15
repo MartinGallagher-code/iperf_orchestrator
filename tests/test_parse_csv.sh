@@ -334,6 +334,43 @@ EOF
         "rolling probe log must not emit a reverse-direction row" || return 1
 }
 
+# IO-059: csv's default line ending is CRLF, which left a '\r' on every
+# row's last field (test_start) for a shell script to trip over.
+test_parse_csv_writes_lf_line_endings() {
+    local rd; rd=$(prep_results_dir)
+    write_ok_log "$rd/iperf_test_a_to_b_${IPERF_RUN_ID}.log" a b 1000000000 900000000
+    run_orch parse-csv
+    assert_status 0 "$RUN_RC" "parse-csv should succeed" || return 1
+    local n_cr
+    n_cr=$(grep -c $'\r' "$rd/iperf_results.csv")
+    assert_eq "0" "$n_cr" "iperf_results.csv should have no carriage returns" || return 1
+}
+
+# A CSV written by 2.13.2 or earlier ends its lines in CRLF; every reader
+# still takes it.
+test_parse_csv_crlf_csv_from_older_versions_still_reads() {
+    local rd; rd=$(prep_results_dir)
+    write_ok_log "$rd/iperf_test_a_to_b_${IPERF_RUN_ID}.log" a b 1000000000 900000000
+    run_orch parse-csv >/dev/null 2>&1
+    sed -i 's/$/\r/' "$rd/iperf_results.csv"
+    assert_eq "3" "$(grep -c $'\r' "$rd/iperf_results.csv")" "the CSV should now be CRLF" || return 1
+    run_orch make-pivot
+    assert_status 0 "$RUN_RC" "make-pivot reads a CRLF CSV" || return 1
+    assert_contains "$(cat "$rd/iperf_pivot.txt")" "1000.00" "the pivot has a -> b" || return 1
+    run_orch results-summary
+    assert_status 0 "$RUN_RC" "results-summary reads a CRLF CSV" || return 1
+    assert_contains "$RUN_OUT" "900.00" "results-summary has b -> a" || return 1
+    run_orch export-overlay --overlay-out -
+    assert_status 0 "$RUN_RC" "export-overlay reads a CRLF CSV" || return 1
+    assert_contains "$RUN_OUT" "iperf_mbps_out	a	1000" "the overlay has a -> b" || return 1
+    if python3 -c 'import matplotlib, numpy' >/dev/null 2>&1; then
+        run_orch make-heatmap
+        assert_status 0 "$RUN_RC" "make-heatmap reads a CRLF CSV" || return 1
+    fi
+}
+
+run_test test_parse_csv_writes_lf_line_endings
+run_test test_parse_csv_crlf_csv_from_older_versions_still_reads
 run_test test_parse_csv_includes_bind_columns
 run_test test_parse_csv_populates_bind_columns_from_header
 run_test test_parse_csv_bind_columns_empty_when_absent

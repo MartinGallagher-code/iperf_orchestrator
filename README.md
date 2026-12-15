@@ -565,6 +565,11 @@ Columns appear in this order:
 A CPU log that cannot be parsed still gets a row, with `source` set to
 `PARSE_ERROR` and the other measurements blank.
 
+Both files end each line with a line feed alone. 2.13.2 and earlier ended
+them with a carriage return and a line feed, so a script reading the last
+column (`test_start`, `filename`) got a stray `\r`; `make-pivot`,
+`make-heatmap`, `results-summary` and `export-overlay` read either.
+
 ### Heatmap reading
 - **Rows = source** (sender direction)
 - **Columns = target** (receiver direction)

@@ -235,6 +235,19 @@ for r in csv.DictReader(open('$rd/cpu_summary.csv')):
     assert_eq "mpstat" "$v" "filename-derived host should still parse" || return 1
 }
 
+# IO-059: csv's default line ending is CRLF, which left a '\r' on every
+# row's last field (filename).
+test_parse_cpu_writes_lf_line_endings() {
+    local rd; rd=$(prep_results_dir)
+    write_mpstat_log "$rd/cpu_host-a_${IPERF_RUN_ID}.log"
+    run_orch parse-cpu
+    assert_status 0 "$RUN_RC" || return 1
+    local n_cr
+    n_cr=$(grep -c $'\r' "$rd/cpu_summary.csv")
+    assert_eq "0" "$n_cr" "cpu_summary.csv should have no carriage returns" || return 1
+}
+
+run_test test_parse_cpu_writes_lf_line_endings
 run_test test_parse_cpu_prints_ranked_table
 run_test test_parse_cpu_prefers_host_header_over_filename
 run_test test_parse_cpu_falls_back_to_filename_without_header
