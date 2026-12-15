@@ -4302,8 +4302,20 @@ def fmt_num(v):
         return "-".rjust(num_w)
     return f"{v:>{num_w}.2f}"
 
+# "full-mesh" only when every directed pair of the table's hosts has a
+# row (a number or not); a pair grid, --single-server or a short rolling
+# run leaves pairs out, and the title says how many were tested.
+n_dirs = len(all_hosts) * (len(all_hosts) - 1)
+n_tested = sum(1 for s in all_hosts for d in all_hosts
+               if s != d and attempts.get(s, {}).get(d, 0) > 0)
+if n_dirs and n_tested == n_dirs:
+    title = "iperf2 full-mesh throughput (Mbps)"
+else:
+    title = (f"iperf2 throughput (Mbps), partial mesh: "
+             f"{n_tested} of {n_dirs} directions")
+
 with open(out_txt, "w") as f:
-    f.write(f"iperf2 full-mesh throughput (Mbps)\n")
+    f.write(f"{title}\n")
     f.write(f"Run at:   {meta_run_at}\n")
     f.write(f"Mode:     {meta_mode}    Duration: {meta_duration}s    "
             f"Port: {meta_port}    Parallel: {meta_parallel}    Hosts: {meta_n_hosts}\n")
@@ -4311,7 +4323,8 @@ with open(out_txt, "w") as f:
     f.write(f"Each cell = total bytes (source -> target) * 8 / run wall-time = "
             f"time-averaged\n  directional throughput. Accounts for "
             f"concurrent flows summing in the same direction.\n")
-    f.write(f"Diagonal '-' = no self-test;  '-(N)' = N attempts, none successful\n\n")
+    f.write(f"Diagonal '-' = no self-test;  'n/t' = not tested (no row in the CSV);  "
+            f"'-(N)' = N attempts, none successful\n\n")
 
     # Header
     f.write(" " * host_w + " | ")
@@ -4333,7 +4346,7 @@ with open(out_txt, "w") as f:
                 v = mat.get(s, {}).get(d)
                 if v is None:
                     a = attempts.get(s, {}).get(d, 0)
-                    cell = f"-({a})" if a > 0 else "-"
+                    cell = f"-({a})" if a > 0 else "n/t"
                     f.write(cell.rjust(num_w) + " ")
                 else:
                     f.write(fmt_num(v) + " ")
@@ -4459,6 +4472,7 @@ except ImportError as e:
 mat = defaultdict(dict)
 sources, targets = set(), set()
 acc = defaultdict(lambda: defaultdict(list))   # (start_epoch|None, duration, mbps)
+attempts = defaultdict(lambda: defaultdict(int))  # rows per cell, with a number or not
 
 def _ts(s):
     # iperf2 -y C emits "YYYYMMDDHHMMSS" with an optional ".fff"
@@ -4515,6 +4529,7 @@ with open(in_csv) as f:
         if not s or not t:
             continue
         sources.add(s); targets.add(t)
+        attempts[s][t] += 1
         v = row.get("mbps") or ""
         try:
             f_v = float(v) if v != "" else None
@@ -4550,6 +4565,25 @@ for i, s in enumerate(hosts):
         v = mat.get(s, {}).get(t)
         if v is not None:
             M[i, j] = v
+
+# A cell with no number is one of three kinds, each drawn in its own
+# colour with a key (and, with cell labels, the pivot's own mark): the
+# diagonal, a pair with no row in the CSV (not tested), and a pair whose
+# rows all lack a number (the pivot's -(N)).
+NO_NUMBER = [("diag", "#dddddd", "diagonal (no self-test)"),
+             ("untested", "#ffffff", "not tested (no row in the CSV)"),
+             ("failed", "#404040", "-(N) = N attempts, none successful")]
+def _kind(i, j):
+    if i == j:
+        return "diag"
+    if not np.isnan(M[i, j]):
+        return None
+    return "failed" if attempts.get(hosts[i], {}).get(hosts[j], 0) > 0 else "untested"
+
+# "full-mesh" only when every directed pair has a row, as in make-pivot.
+n_dirs = n * (n - 1)
+n_tested = sum(1 for i in range(n) for j in range(n)
+               if i != j and attempts.get(hosts[i], {}).get(hosts[j], 0) > 0)
 
 # Per-source mean (ignoring NaN). Used both for sorting the bar chart
 # and for coloring the bars on the same scale as the heatmap.
@@ -4594,6 +4628,21 @@ ax_bar  = fig.add_subplot(gs[1, 0])
 
 # --- Heatmap ---
 im = ax_heat.imshow(M, cmap=cmap, vmin=vmin, vmax=vmax, aspect="auto")
+from matplotlib.colors import to_rgba
+from matplotlib.patches import Patch
+_kind_rgba = {k: to_rgba(c) for k, c, _ in NO_NUMBER}
+overlay = np.zeros((n, n, 4))   # transparent where a cell has a number
+for i in range(n):
+    for j in range(n):
+        k = _kind(i, j)
+        if k:
+            overlay[i, j] = _kind_rgba[k]
+ax_heat.imshow(overlay, aspect="auto", interpolation="nearest")
+# The key sits on the heatmap's top edge, under its title (padded for it).
+ax_heat.legend(handles=[Patch(facecolor=c, edgecolor="#999999", label=lab)
+                        for _, c, lab in NO_NUMBER],
+               loc="lower center", bbox_to_anchor=(0.5, 1.0), borderaxespad=0.1,
+               ncol=3, fontsize=8, frameon=False)
 
 if heat_label_every == 1:
     tick_pos = list(range(n))
@@ -4608,21 +4657,32 @@ ax_heat.set_yticklabels(tick_lab, fontsize=heat_fontsize)
 ax_heat.set_xlabel("Target (receiver direction)")
 ax_heat.set_ylabel("Source (sender direction)")
 sub = "" if annotate_cells else f"  (cell labels suppressed for readability at N={n})"
-title_main = f"iperf2 full-mesh throughput (Mbps)  —  {n}×{n} hosts{sub}"
+if n_dirs and n_tested == n_dirs:
+    mesh = "iperf2 full-mesh throughput (Mbps)"
+else:
+    mesh = f"iperf2 throughput (Mbps), partial mesh: {n_tested} of {n_dirs} directions"
+title_main = f"{mesh}  —  {n}×{n} hosts{sub}"
 if meta_run_at or meta_mode or meta_dur:
     meta_bits = []
     if meta_run_at: meta_bits.append(meta_run_at)
     if meta_mode:   meta_bits.append(f"mode={meta_mode}")
     if meta_dur:    meta_bits.append(f"duration={meta_dur}s")
     title_main = title_main + "\n" + " | ".join(meta_bits)
-ax_heat.set_title(title_main)
+ax_heat.set_title(title_main, pad=22)
 
 if annotate_cells:
     for i in range(n):
         for j in range(n):
-            if i == j or np.isnan(M[i, j]):
+            k = _kind(i, j)
+            if k == "diag":
                 ax_heat.text(j, i, "—", ha="center", va="center",
                              color="#666", fontsize=8)
+            elif k == "untested":
+                ax_heat.text(j, i, "n/t", ha="center", va="center",
+                             color="#666", fontsize=8)
+            elif k == "failed":
+                ax_heat.text(j, i, f"-({attempts[hosts[i]][hosts[j]]})",
+                             ha="center", va="center", color="white", fontsize=8)
             else:
                 v = M[i, j]
                 norm = (v - vmin) / (vmax - vmin)
@@ -4688,7 +4748,9 @@ else:
 ax_bar_cbar = fig.add_subplot(gs[1, 1])
 ax_bar_cbar.axis("off")
 
-plt.savefig(out_png, dpi=150, bbox_inches="tight")
+# The title also goes into the PNG's metadata, so it can be read without
+# looking at the picture.
+plt.savefig(out_png, dpi=150, bbox_inches="tight", metadata={"Title": title_main})
 print(f"Wrote {out_png}")
 PYEOF
     local rc=$?

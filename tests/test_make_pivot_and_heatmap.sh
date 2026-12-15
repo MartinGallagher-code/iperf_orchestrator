@@ -364,6 +364,41 @@ test_make_heatmap_produces_png_or_skips_cleanly() {
     [ -f "$RESULTS_BASE/$IPERF_RUN_ID/iperf_heatmap.png" ] || return 1
 }
 
+# have_heatmap_libs: true where make-heatmap can draw (numpy, matplotlib;
+# matplotlib brings Pillow, which png_title reads with).
+have_heatmap_libs() {
+    python3 -c 'import matplotlib, numpy, PIL' >/dev/null 2>&1
+}
+
+# png_title PNG: the title make-heatmap stores in the PNG's metadata.
+png_title() {
+    python3 -c 'import sys; from PIL import Image; print(Image.open(sys.argv[1]).text.get("Title", ""))' "$1"
+}
+
+test_make_heatmap_title_says_partial_mesh() {
+    # IO-047: hosts a, b and c, with no row for c -> a. The picture's
+    # title does not call it a full mesh; with every pair it does.
+    if ! have_heatmap_libs; then
+        echo "    SKIP test_make_heatmap_title_says_partial_mesh: matplotlib/numpy not installed"
+        return 0
+    fi
+    prep_csv
+    local csv="$RESULTS_BASE/$IPERF_RUN_ID/iperf_results.csv"
+    run_orch make-heatmap
+    assert_status 0 "$RUN_RC" || return 1
+    local png="$RESULTS_BASE/$IPERF_RUN_ID/iperf_heatmap.png" title
+    title=$(png_title "$png")
+    assert_contains "$title" "iperf2 full-mesh throughput" "every pair has a row" || return 1
+
+    grep -v '^20260101120000,c,a,' "$csv" > "$csv.new" && mv "$csv.new" "$csv"
+    rm -f "$png"
+    run_orch make-heatmap
+    assert_status 0 "$RUN_RC" "make-heatmap should draw a partial mesh" || return 1
+    title=$(png_title "$png")
+    assert_not_contains "$title" "full-mesh" "5 of 6 directions is not a full mesh" || return 1
+    assert_contains "$title" "partial mesh: 5 of 6 directions" || return 1
+}
+
 test_make_heatmap_missing_dependency_message() {
     # The wrapper now propagates the embedded Python's exit code, so
     # we expect a non-zero status, the dep-missing diagnostic, no PNG,
@@ -401,6 +436,7 @@ run_test test_make_pivot_source_bindings_section_when_bind_data_present
 run_test test_make_pivot_no_source_bindings_section_when_unused
 run_test test_make_heatmap_requires_csv
 run_test test_make_heatmap_produces_png_or_skips_cleanly
+run_test test_make_heatmap_title_says_partial_mesh
 run_test test_make_heatmap_missing_dependency_message
 
 report_tests

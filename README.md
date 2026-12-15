@@ -646,12 +646,30 @@ them with a carriage return and a line feed, so a script reading the last
 column (`test_start`, `filename`) got a stray `\r`; `make-pivot`,
 `make-heatmap`, `results-summary` and `export-overlay` read either.
 
+### Pivot reading
+- **Rows = source**, **columns = target**, as in the heatmap.
+- The title says `full-mesh` only when every directed pair of the table's
+  hosts has a row in the CSV. Otherwise it says how many directions were
+  tested, for example `partial mesh: 5 of 6 directions`: a pair grid that
+  blanks a direction, a `--single-server` run and a short `rolling` run all
+  leave pairs out.
+- A cell with no number has one of three marks, and the legend under the
+  header names each: `-` is the diagonal (a host does not test itself);
+  `n/t` is a pair with no row in the CSV, so not tested (not planned, or its
+  log never came back); `-(N)` is a pair with N rows, none with a number (the
+  test ran and failed).
+
 ### Heatmap reading
 - **Rows = source** (sender direction)
 - **Columns = target** (receiver direction)
 - Cell `(A, B)` is the throughput of A's test to B (in `parallel` mode, measured while B was sending to A at the same time)
 - A row that's all red → that host has bad outbound
 - A column that's all red → that host has bad inbound
+- A cell with no number is light grey on the diagonal, white where the pair
+  was not tested, and dark grey where every attempt failed (`-(N)` in the
+  pivot); a key above the grid says which is which, and with cell labels each
+  carries the pivot's mark. The title says `full-mesh` only when the pivot's
+  does.
 - The bar chart underneath ranks hosts by mean outgoing Mbps with peak CPU% labeled when available
 
 <!-- docs:end -->
