@@ -199,6 +199,68 @@ test_a_missing_ip_is_named() {
     assert_contains "$RUN_OUT" "--bind 'eth0' needs the 'ip' command, which is not on host(s): h1 h2" || return 1
 }
 
+# ---- --server-bind any (shared_tools IO-033) ---------------------------------
+
+# sandbox_addr HOST IFACE: the address the sandbox's `ip` gives IFACE on HOST.
+sandbox_addr() {
+    SANDBOX_HOST="$1" "$SANDBOX_BIN/ip" -o -4 addr show \
+        | awk -v i="$2" '$2 == i { split($4, a, "/"); print a[1] }'
+}
+# daemon_line HOST: HOST's line of the last check-servers.
+daemon_line() { printf '%s\n' "$RUN_OUT" | grep "^$1 "; }
+
+# Each host's daemon is up without -B, listening on every address.
+daemons_have_no_b() {
+    orch check-servers
+    local h
+    for h in h1 h2; do
+        printf '%s\n' "$(daemon_line "$h")" | grep -qE "RUNNING +pid [0-9]+: .*iperf -p 5001 -s\$" || {
+            echo "$1: $h's daemon should run as 'iperf -p 5001 -s': $RUN_OUT" >&2; return 1; }
+    done
+}
+
+# With --bind set, --server-bind any starts the daemons with no -B; without
+# it they still follow --bind. 2.13.2 had no way to keep them on every
+# address: an empty --server-bind was filled in with --bind's pattern, and
+# 'any' was matched as a pattern, which found no interface.
+test_server_bind_any_starts_the_daemons_without_b() {
+    sandbox_two_hosts
+    orch --bind eth0 --server-bind any start-servers
+    assert_status 0 "$RUN_RC" "--server-bind any: $RUN_OUT" || return 1
+    daemons_have_no_b "--bind eth0 --server-bind any" || return 1
+    # The clients still bind, and dial the peer's --bind address.
+    orch --bind eth0 --server-bind any --start-delay 0 --duration 1 run-tests parallel
+    assert_status 0 "$RUN_RC" "run-tests: $RUN_OUT" || return 1
+    local argv1; argv1=$(awk -F'\t' '$1 == "h1" {print $2}' "$SANDBOX_ROOT/iperf_clients.log")
+    assert_contains "$argv1" "-c $(sandbox_addr h2 eth0) " "h1 dials h2's eth0 address" || return 1
+    assert_contains "$argv1" "-B $(sandbox_addr h1 eth0) " "h1 binds its own eth0 address" || return 1
+    orch stop-servers
+    # Without it, --server-bind follows --bind, as before.
+    orch --bind eth0 start-servers
+    assert_status 0 "$RUN_RC" "--bind eth0: $RUN_OUT" || return 1
+    orch check-servers
+    local h
+    for h in h1 h2; do
+        printf '%s\n' "$(daemon_line "$h")" | grep -qE "RUNNING +pid [0-9]+: .*iperf -p 5001 -B $(sandbox_addr "$h" eth0) -s\$" || {
+            echo "--bind eth0: $h's daemon should be bound to its eth0 address: $RUN_OUT" >&2; return 1; }
+    done
+    orch stop-servers
+}
+
+# The same word as a plan key and as a variable.
+test_server_bind_any_as_a_plan_key_and_a_variable() {
+    sandbox_two_hosts
+    printf '# bind=eth0 server_bind=any\n' > "$TEST_TMPDIR/any.conf"
+    orch --plan "$TEST_TMPDIR/any.conf" start-servers
+    assert_status 0 "$RUN_RC" "server_bind=any in the plan: $RUN_OUT" || return 1
+    daemons_have_no_b "server_bind=any in the plan" || return 1
+    orch stop-servers
+    IPERF_SERVER_BIND=any orch --bind eth0 start-servers
+    assert_status 0 "$RUN_RC" "IPERF_SERVER_BIND=any: $RUN_OUT" || return 1
+    daemons_have_no_b "IPERF_SERVER_BIND=any" || return 1
+    orch stop-servers
+}
+
 # cleanup would leave a running daemon with no pid file, which stop-servers
 # could then never stop.
 test_cleanup_keeps_a_running_daemons_pid_file() {
@@ -332,6 +394,8 @@ OWN_TESTS=(
     test_a_stale_pid_file_is_not_trusted
     test_stop_works_without_pkill_and_pgrep
     test_a_missing_ip_is_named
+    test_server_bind_any_starts_the_daemons_without_b
+    test_server_bind_any_as_a_plan_key_and_a_variable
     test_cleanup_keeps_a_running_daemons_pid_file
     test_listening_is_checked_with_ss_on_real_sockets
     test_listening_is_checked_through_proc_without_ss

@@ -362,7 +362,8 @@ IPERF_BIND="${IPERF_BIND:-}"             # -B value. Treated as a substring sear
 IPERF_SERVER_BIND="${IPERF_SERVER_BIND:-}" # Same pattern as IPERF_BIND, but for the
                                          # daemon side: passes -B <ip> to iperf -s
                                          # so the server only accepts on that iface.
-                                         # Defaults to IPERF_BIND when unset.
+                                         # Defaults to IPERF_BIND when unset; 'any'
+                                         # starts the daemons without -B.
 IPERF_STREAMS="${IPERF_STREAMS:-1}"      # parallel streams per test
 # --ssh-jobs default: derived from $(nproc) so a 64-core orchestrator host
 # can fan out further than a 4-core laptop. Capped at 32 to avoid
@@ -765,11 +766,22 @@ _validate_overlay() {
 # --bind to the server side so the daemon only accepts on the data-plane
 # NIC. Otherwise a misrouted client connection would land on a daemon
 # happily listening on 0.0.0.0 and we'd quietly measure the wrong NIC.
-# Users who explicitly want a 0.0.0.0 listener with a bound client can
-# still set --server-bind='' to opt out.
+# An empty --server-bind is one not given, so it follows --bind too. To
+# keep the daemons on every address while the clients bind, give
+# --server-bind the word 'any' (IPERF_SERVER_BIND=any, server_bind=any in
+# the plan): the daemons then start without -B, and the clients bind and
+# dial as --bind says (shared_tools IO-033). 'any' is never matched as a
+# pattern. _SERVER_BIND_GIVEN is --server-bind as given, before the copy.
+_SERVER_BIND_GIVEN="$IPERF_SERVER_BIND"
 if [ -n "$IPERF_BIND" ] && [ -z "$IPERF_SERVER_BIND" ]; then
     IPERF_SERVER_BIND="$IPERF_BIND"
 fi
+
+# _server_bind_pattern: the pattern the daemons bind with, --server-bind's
+# (the --bind pattern when it follows), or nothing for 'any'.
+_server_bind_pattern() {
+    [ "$_SERVER_BIND_GIVEN" = any ] || printf '%s' "$IPERF_SERVER_BIND"
+}
 
 # Build the optional iperf2 client-arg string (-b/-l/-w/-M/-N) once at
 # startup. Empty if no perf knobs were set; otherwise something like
@@ -1840,6 +1852,11 @@ GLOBAL FLAGS (override env vars; both --flag value and --flag=value work):
                                --bind so the daemon only accepts on the
                                data-plane NIC; give it a different PATTERN
                                to put the daemons on another NIC.
+                               --server-bind any starts the daemons without
+                               -B, listening on every address, while the
+                               clients still bind as --bind says ('any' is
+                               never matched as a pattern; also
+                               IPERF_SERVER_BIND=any, server_bind=any).
     --dry-run, -n              print SSH/SCP commands without executing them
     --verbose, -v              also trace every ssh/scp invocation (on stderr)
     --quiet, -q                suppress non-WARN/ERROR log lines
@@ -2539,12 +2556,13 @@ _worker_start_server() {
     # If --server-bind is set, the remote shell resolves the substring
     # against its own interface list and passes -B <ip> to iperf -s.
     # Failure is fatal so the operator notices a wrong pattern instead
-    # of silently falling back to a 0.0.0.0 listener.
+    # of silently falling back to a 0.0.0.0 listener. --server-bind any
+    # sends no pattern: the daemon starts without -B (IO-033).
     ssh_run "$host" ": iperf-orchestrator start-server
 set -e
 $(_remote_dir_guard "$host" create)cd -- \"\$_iod\"
 $(_daemon_vars "$host")
-BIND_RAW=$(_shq "$IPERF_SERVER_BIND")
+BIND_RAW=$(_shq "$(_server_bind_pattern)")
 $_DAEMON_FUNCS
 $_DAEMON_START"
 }

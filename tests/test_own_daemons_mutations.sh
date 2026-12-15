@@ -61,6 +61,12 @@ MUTATIONS=$(cat <<'TABLE'
 ### test_a_missing_ip_is_named
 ---                 command -v ip >/dev/null 2>&1 || { echo NO-IP; exit 0; }\n
 +++
+### test_server_bind_any_starts_the_daemons_without_b
+---     [ "$_SERVER_BIND_GIVEN" = any ] || printf '%s' "$IPERF_SERVER_BIND"
++++     printf '%s' "$IPERF_SERVER_BIND"
+### test_server_bind_any_as_a_plan_key_and_a_variable
+--- _SERVER_BIND_GIVEN="$IPERF_SERVER_BIND"\n
++++ _SERVER_BIND_GIVEN=""\n
 ### test_cleanup_keeps_a_running_daemons_pid_file
 --- in *'iperf -p '*) echo
 +++ in *'NEVER MATCHES '*) echo

@@ -26,8 +26,8 @@ MUTATIONS=$(cat <<'TABLE'
 ---     g="_iod=$(_shq "$d"); _ioshared=
 +++     g="_iod='$d'; _ioshared=
 ### test_server_bind_quote_reaches_host_literally
---- BIND_RAW=$(_shq "$IPERF_SERVER_BIND")
-+++ BIND_RAW='$IPERF_SERVER_BIND'
+--- BIND_RAW=$(_shq "$(_server_bind_pattern)")
++++ BIND_RAW='$(_server_bind_pattern)'
 ### test_bind_quote_reaches_host_literally_in_peer_probe
 ---                 BIND_RAW=$(_shq "$pattern")
 +++                 BIND_RAW='$pattern'
