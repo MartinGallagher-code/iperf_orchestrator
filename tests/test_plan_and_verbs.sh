@@ -121,6 +121,42 @@ test_regenerating_preserves_unoverridden_settings() {
         "re-running gen must not lose plan settings" || return 1
 }
 
+# gen writes server_bind= as --server-bind was given, and leaves it empty
+# when it only follows --bind, so a later --bind, or bind= edited in the
+# plan, moves the daemons too (shared_tools IO-040). 2.13.2 wrote the
+# copied pattern, which then kept the daemons on the old one.
+test_gen_leaves_server_bind_empty_when_it_follows_bind() {
+    write_server_list h1 h2 >/dev/null
+    run_orch --bind eth1 gen
+    assert_status 0 "$RUN_RC" "gen --bind eth1: $RUN_OUT" || return 1
+    grep -qx '# bind=eth1 server_bind=' iperf_plan.conf || {
+        echo "expected '# bind=eth1 server_bind=':" >&2; grep '^# bind=' iperf_plan.conf >&2; return 1; }
+    run_orch_noenv --bind eth2 help-advanced
+    assert_contains "$RUN_OUT" "IPERF_SERVER_BIND=eth2 " "a later --bind moves the daemons too" || return 1
+    sed -i 's/^# bind=eth1 /# bind=eth3 /' iperf_plan.conf
+    run_orch_noenv help-advanced
+    assert_contains "$RUN_OUT" "IPERF_SERVER_BIND=eth3 " "so does bind= edited in the plan" || return 1
+}
+
+test_gen_writes_server_bind_as_given() {
+    write_server_list h1 h2 >/dev/null
+    local sb
+    for sb in eth0 eth1 any; do
+        rm -f iperf_plan.conf
+        run_orch --bind eth1 --server-bind "$sb" gen
+        assert_status 0 "$RUN_RC" "gen --server-bind $sb: $RUN_OUT" || return 1
+        grep -qx "# bind=eth1 server_bind=$sb" iperf_plan.conf || {
+            echo "expected '# bind=eth1 server_bind=$sb':" >&2; grep '^# bind=' iperf_plan.conf >&2; return 1; }
+    done
+    # A plan an older gen --bind wrote keeps its server_bind= when gen runs
+    # again: nothing changes that was not asked for.
+    printf '# bind=eth1 server_bind=eth1\nh1\nh2\n' > iperf_plan.conf
+    run_orch_noenv gen
+    assert_status 0 "$RUN_RC" "re-gen: $RUN_OUT" || return 1
+    grep -qx '# bind=eth1 server_bind=eth1' iperf_plan.conf || {
+        echo "re-gen should keep server_bind=eth1:" >&2; grep '^# bind=' iperf_plan.conf >&2; return 1; }
+}
+
 test_explicit_missing_plan_dies_for_non_gen_commands() {
     run_orch --plan "$TEST_TMPDIR/nope.conf" status
     [ "$RUN_RC" -ne 0 ] || { echo "missing --plan should fail for status" >&2; return 1; }
@@ -546,6 +582,8 @@ run_test test_empty_env_var_leaves_the_plan_value
 run_test test_empty_iperf_value_still_clears_the_plan_value
 run_test test_plan_doubles_as_server_list
 run_test test_regenerating_preserves_unoverridden_settings
+run_test test_gen_leaves_server_bind_empty_when_it_follows_bind
+run_test test_gen_writes_server_bind_as_given
 run_test test_explicit_missing_plan_dies_for_non_gen_commands
 run_test test_gen_may_name_a_plan_that_does_not_exist_yet
 run_test test_plan_mode_key_sets_default_run_mode

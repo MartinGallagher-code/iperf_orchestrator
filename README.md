@@ -371,7 +371,7 @@ IPERF_DURATION=60 ./iperf-orchestrator.sh all          # env var still works
 | `IPERF_MSS` | `--mss`, `-M` | *(unset)* | TCP maximum segment size (iperf2 `-M`) |
 | `IPERF_NO_NAGLE` | `--no-nagle`, `-N` | `0` | `1` disables Nagle's algorithm (iperf2 `-N`); `0` or `1` only |
 | `IPERF_BIND` | `--bind`, `-B` | *(unset)* | run the tests over the NIC matching this pattern instead of the login address (see the `--bind` section below) |
-| `IPERF_SERVER_BIND` | `--server-bind` | the `--bind` pattern | bind each `iperf -s` daemon to its matching NIC too |
+| `IPERF_SERVER_BIND` | `--server-bind` | the `--bind` pattern | bind each `iperf -s` daemon to its matching NIC too; `any` starts the daemons without `-B`, on every address |
 | `IPERF_DRY_RUN` | `--dry-run`, `-n` | `0` | `1` prints SSH/SCP commands (on the error output) instead of executing, and changes nothing under `RESULTS_BASE`; `0` or `1` only |
 | `IPERF_VERBOSITY` | `--verbose`/`-v`, `--quiet`/`-q` | `1` | `-v` traces every ssh/scp invocation on the error output; `-q` suppresses non-WARN/ERROR logs |
 | `SSH_USER` | `--ssh-user`, `-u` | `$USER` | SSH login user: letters, digits, `.`, `_`, `@` and `-` (see **Values that are refused**) |
@@ -443,8 +443,9 @@ matches `eth10`. Check a pattern on a host with
 
 - **Before any test starts**, the orchestrator SSHes to every host (over its
   login address, `--ssh-jobs` at a time) and resolves the pattern to that
-  host's data-plane address. If any host has no matching interface, the run
-  stops there and names those hosts, before a mesh of broken tests is launched.
+  host's data-plane address, and `--server-bind`'s too when it has a pattern
+  of its own. If any host has no matching interface for either, the run stops
+  there and names those hosts, before a mesh of broken tests is launched.
 - **Each client binds and dials the data plane.** Every `iperf -c` binds its
   source to its own host's matching address (`-B <ip>`) and connects to the
   *peer's* data-plane address rather than the peer's login address. Results
@@ -456,14 +457,31 @@ matches `eth10`. Check a pattern on a host with
   wrong way then fails loudly rather than quietly measuring the management
   network. A host with no matching interface fails `start-servers`. Give
   `--server-bind` its own pattern when the daemons should listen on a different
-  NIC from the one the clients send from.
+  NIC from the one the clients send from: each client then dials the peer's
+  `--server-bind` address, where its daemon listens, and still binds its
+  source to its own `--bind` address (or to none, without `--bind`). Older
+  versions had the clients dial the peer's `--bind` address, where no daemon
+  listened, so every test was refused. An empty `--server-bind` is one not
+  given, and follows `--bind` too.
+- **`--server-bind any` keeps the daemons on every address.** With it,
+  `start-servers` starts `iperf -p PORT -s` with no `-B`, and the clients still
+  bind and dial as `--bind` says. It works the same as `IPERF_SERVER_BIND=any`
+  and as `server_bind=any` in the plan. `any` is never matched as a pattern: to
+  match an interface whose name holds `any`, write the pattern another way,
+  such as `'an[y]'`.
 - **Everything else stays on the login address.** SSH, `scp`, `status`,
   `collect-results` and `cleanup` are unaffected; only iperf traffic moves.
 
 Every mode honours it, `rolling` included. Both are plan settings (`bind=` and
 `server_bind=`), so a plan written with `gen --bind PATTERN` applies it to
-every later command. A pattern can go into the plan only if it contains no
-whitespace.
+every later command. `gen` writes `server_bind=` as `--server-bind` was given
+(by the flag, the variable or the plan), and leaves it empty when it only
+follows `--bind`, so the daemons follow a later `--bind`, or `bind=` edited in
+the plan, too. An older `gen --bind PATTERN` also wrote
+`server_bind=PATTERN`, which then held the daemons on that pattern; such a
+plan keeps it when `gen` runs again, so empty `server_bind=` by hand to have
+the daemons follow `bind=`. A pattern can go into the plan only if it contains
+no whitespace.
 
 **Where it shows up.** Each host's session log (`logs/run_<host>.log`, or
 `logs/rolling_<host>.log` in rolling mode) carries a
@@ -1099,7 +1117,7 @@ If another user already holds `/tmp/iperf_orchestrator` on a host, that host now
 
 Since 2.13.0 the tool stops only the iperf daemons it started, and makes sure the ones it starts are listening:
 
-- **`start-servers`** starts `iperf -p PORT -s` on each host (with `-B` for `--server-bind`), in the background with hang-ups ignored so that it outlives the ssh session, as `-D` did. It records the daemon's pid in `REMOTE_DIR/iperf_daemon_<host>_<port>.pid`, and what the daemon prints goes to the `.log` beside it. Then it waits up to 5 seconds for that pid to hold a listening socket on the port. It looks with `ss -ltnp`; without `ss`, through `/proc/net/tcp`; with neither, it settles for no bind error in the daemon's log after a second. If the daemon is not listening, `start-servers` stops it and fails for that host, quoting the last line this start wrote to the log. It adds the advice about a taken port (stop what holds it, or pick another `--port`) only when this start's log says the port is taken; for any other cause it names the log file on the host instead. A host with no `iperf` command is told "iperf2 is not installed", and one whose `iperf -v` says iperf 3 is told it has iperf3, before any daemon is started; up to 2.13.2 both got the advice about the port. Before 2.13.0 it ran `iperf -s -D`, which detaches before it binds: on a port someone else held, it printed "Running Iperf Server as a daemon", exited 0, and the daemon was gone a moment later. A daemon of the tool's own already listening on the port is left as it is. `collect-results` brings each host's daemon log (`iperf_daemon_<host>_<port>.log`, for the port in force) back into the run directory, whole and under its own name: it is per host and port, not per run, and every daemon started on that port appends to it, so it holds earlier runs' lines too. 2.13.2 and earlier never fetched it; they looked instead for an `iperf_server_<host>_<run-id>.log` that nothing writes, and the `-v` line said "server log" whatever came back. That line now names what each host's tarball brought back (client logs, daemon log, CPU log, status).
+- **`start-servers`** starts `iperf -p PORT -s` on each host (with `-B` for `--server-bind`, but not for `--server-bind any`), in the background with hang-ups ignored so that it outlives the ssh session, as `-D` did. It records the daemon's pid in `REMOTE_DIR/iperf_daemon_<host>_<port>.pid`, and what the daemon prints goes to the `.log` beside it. Then it waits up to 5 seconds for that pid to hold a listening socket on the port. It looks with `ss -ltnp`; without `ss`, through `/proc/net/tcp`; with neither, it settles for no bind error in the daemon's log after a second. If the daemon is not listening, `start-servers` stops it and fails for that host, quoting the last line this start wrote to the log. It adds the advice about a taken port (stop what holds it, or pick another `--port`) only when this start's log says the port is taken; for any other cause it names the log file on the host instead. A host with no `iperf` command is told "iperf2 is not installed", and one whose `iperf -v` says iperf 3 is told it has iperf3, before any daemon is started; up to 2.13.2 both got the advice about the port. Before 2.13.0 it ran `iperf -s -D`, which detaches before it binds: on a port someone else held, it printed "Running Iperf Server as a daemon", exited 0, and the daemon was gone a moment later. A daemon of the tool's own already listening on the port is left as it is. `collect-results` brings each host's daemon log (`iperf_daemon_<host>_<port>.log`, for the port in force) back into the run directory, whole and under its own name: it is per host and port, not per run, and every daemon started on that port appends to it, so it holds earlier runs' lines too. 2.13.2 and earlier never fetched it; they looked instead for an `iperf_server_<host>_<run-id>.log` that nothing writes, and the `-v` line said "server log" whatever came back. That line now names what each host's tarball brought back (client logs, daemon log, CPU log, status).
 - **`stop-servers`** (and so `stop`, `clean`, `all`, `run` and an interrupted run) reads that pid file. It stops the pid only while that pid is still `iperf -p PORT`, which it checks through `/proc`, or `ps` without it. A daemon that is already gone, or a pid that now belongs to something else, only loses its pid file. Before 2.13.0 it ran `pkill -f '^iperf -p PORT '`, which also killed any iperf daemon on that port that someone else had started. A host with neither `/proc` nor `ps` fails rather than guesses. `pkill` and `pgrep` are no longer needed.
 - **`check-servers`** (and the Daemons part of `status`) reports `RUNNING pid N: …` only for that daemon on `--port`. Before 2.13.0 it reported any iperf process at all, on any port. `STOPPED` means the host answered and has no such daemon; `UNKNOWN`, that it has neither `/proc` nor `ps` to look at the recorded pid; `UNREACHABLE`, that ssh could not log in, so the host was not asked (its daemon may well be running). Up to 2.13.2 a host ssh could not reach was reported `STOPPED`.
 - A host without `ip` is told so when `--server-bind` or `--bind` needs it, instead of being told that the pattern matched no interface.

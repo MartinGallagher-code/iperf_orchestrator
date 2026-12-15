@@ -4,6 +4,87 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.0] - 2026-12-15
+
+`--bind` and `--server-bind`, fixed (shared_tools tickets IO-033, IO-039
+and IO-040, found while writing the book on iperf-orchestrator):
+`--server-bind any` keeps the daemons on every address while `--bind`
+binds the clients, clients dial the address a peer's daemon listens on
+when `--server-bind` has a pattern of its own, and `gen` writes
+`server_bind=` only as it was given.
+
+### Added
+
+- **`--server-bind any` keeps the daemons on every address while `--bind`
+  binds the clients** (IO-033). With `--bind` set and `--server-bind` not
+  given, the daemons follow `--bind` and listen only on the data-plane
+  address. The script's comment said `--server-bind=''` opts out, but an
+  empty value is exactly what gets filled in, `IPERF_SERVER_BIND=` the
+  same, a flag cannot be given an empty value and the plan reader skips an
+  empty key, so there was no way to do it. `--server-bind any`,
+  `IPERF_SERVER_BIND=any` and `server_bind=any` in the plan now start each
+  daemon as `iperf -p PORT -s`, with no `-B`, and the clients still bind
+  and dial as `--bind` says. `any` is never matched as a pattern (match an
+  interface whose name holds it with `'an[y]'`). Without it, `--server-bind`
+  follows `--bind` as before. README, `--help-advanced` and the script's
+  comment say so.
+
+### Fixed
+
+- **With `--server-bind` given a pattern of its own, the clients dial the
+  address the peer's daemon listens on** (IO-039). Each daemon listened on
+  the address its host's `--server-bind` pattern found, but every client
+  dialled the address the `--bind` pattern found on the peer, so with two
+  patterns every connection was refused, every row of `iperf_results.csv`
+  was `NO_SUMMARY` and the run exited 1. The up-front resolution, before
+  `create-scripts` and before `rolling`, now gives each client the peer's
+  `--server-bind` address to dial, while the source is still bound with
+  `--bind`; `conn_ip=` in each test log records it. When the two patterns
+  differ, both are checked on every host, and one that matches nothing
+  stops the run before any test, naming the hosts and the flag. With
+  `--server-bind` following `--bind`, or `any`, nothing changes.
+  `--server-bind` alone, without `--bind`, now has the clients dial that
+  address too (they dialled the login address, which worked only when the
+  two were the same). README and `--help-advanced` say what is dialled.
+- **`gen` writes `server_bind=` only as it was given** (IO-040).
+  `--server-bind` follows `--bind` when not given, and that copy was made
+  before `gen` wrote the plan, so `gen --bind ens2f1` wrote
+  `server_bind=ens2f1` as if it had been asked for; a later `--bind`, or
+  `bind=` edited in the plan, then moved the clients and left the daemons
+  on the old pattern. `gen` now writes `--server-bind` as the flag, the
+  variable or the plan gave it, and leaves `server_bind=` empty when it
+  only followed `--bind`. A plan an earlier `gen --bind` wrote keeps its
+  `server_bind=` when `gen` runs again; README says to empty it by hand to
+  have the daemons follow `bind=` again.
+
+### Tests
+
+- `tests/test_own_daemons.sh` (IO-033, on the sandbox ssh): with
+  `--bind eth0 --server-bind any`, `check-servers` shows each daemon as
+  `iperf -p 5001 -s` and the clients still bind and dial the eth0
+  addresses; with `--bind eth0` alone the daemons have `-B` and their eth0
+  address; `server_bind=any` in a plan and `IPERF_SERVER_BIND=any` give
+  the same (both tests fail on 2.14.0).
+- `tests/test_own_daemons.sh` (IO-039): with `--bind mlx5 --server-bind
+  eth0`, each run script's `TARGET_CONN_IPS`, the clients' `iperf -c`
+  (parallel and rolling), and the test log's `conn_ip=` are the peer's
+  eth0 address, the source is bound to the host's own mlx5_0 address, and
+  the pivot's "Source bindings" shows it (fails on 2.14.0); with a host that
+  has no eth0, `run-tests parallel`, `run-tests rolling` and
+  `run --keep-going` stop before any test naming `--server-bind 'eth0'` and
+  the host (fails on 2.14.0), `run` stops at that host's `start-servers`,
+  and an unmatched `--bind` stops `run-tests` the same way. The sandbox's
+  `ip` stand-in (`tests/test_helper.bash`) now gives eth0, bond0 and
+  mlx5_0 addresses of their own.
+- `tests/test_plan_and_verbs.sh` (IO-040): `gen --bind eth1` writes
+  `# bind=eth1 server_bind=`, and with that plan `--bind eth2` (or `bind=`
+  edited to eth3) shows `IPERF_SERVER_BIND=eth2` (eth3) (fails on 2.14.0);
+  `gen --bind eth1 --server-bind` eth0, eth1 or any writes it as given;
+  `gen` over a plan with `server_bind=eth1` keeps it.
+- 4 new records in `tests/test_own_daemons_mutations.sh`; the record for
+  `test_server_bind_quote_reaches_host_literally` in
+  `tests/test_adversarial_mutations.sh` moves with the line it reverts.
+
 ## [3.3.0] - 2026-12-15
 
 Command-line handling and the values checked at startup, fixed (shared_tools
