@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Martin J. Gallagher
 
-# Fleet commands exit non-zero when a host fails (shared_tools IO-008).
+# Fleet commands exit non-zero when a host fails (shared_tools IO-008), and
+# so do check-iperf and check-servers when a host is not ready (IO-020).
 #
 # start-servers, stop-servers, distribute-scripts, collect-results and
 # cleanup used to print a WARN and exit 0 whatever happened on the hosts,
@@ -78,6 +79,50 @@ test_cleanup_exits_nonzero_when_a_host_fails() {
     assert_contains "$RUN_OUT" "cleanup: 1 failure(s) (h2)" || return 1
 }
 
+# check-iperf and check-servers fail for a host that is not ready (IO-020):
+# they used to print UNREACHABLE (or MISSING, STOPPED) and exit 0.
+test_check_iperf_exits_nonzero_when_a_host_is_not_ready() {
+    h2_down
+    orch check-iperf
+    assert_ne 0 "$RUN_RC" "check-iperf with h2 unreachable" || return 1
+    assert_contains "$RUN_OUT" "check-iperf: 1 host(s) not ready (h2)" || return 1
+    assert_contains "$(printf '%s\n' "$RUN_OUT" | grep '^h1 ')" "INSTALLED" "h1 is still checked" || return 1
+}
+
+test_check_servers_exits_nonzero_when_a_host_is_not_reached() {
+    h2_down
+    orch check-servers
+    assert_ne 0 "$RUN_RC" "check-servers with h2 unreachable" || return 1
+    assert_contains "$RUN_OUT" "check-servers: 1 host(s) could not be asked (h2)" || return 1
+    assert_contains "$(printf '%s\n' "$RUN_OUT" | grep '^h1 ')" "STOPPED" "h1 is still checked" || return 1
+}
+
+# all (and so run) stops at its check-iperf gate when a host has no iperf,
+# before any daemon is started; --keep-going goes on past it. On the
+# sandbox, whose hosts' PATH here has no iperf. A stand-in Python that
+# answers every doctor probe lets doctor pass wherever the suite runs.
+test_all_stops_at_check_iperf_when_a_host_is_not_ready() {
+    install_sandbox_ssh
+    write_server_list h1 h2 >/dev/null
+    rm -f "$SANDBOX_BIN/iperf"
+    SANDBOX_HOST_PATH=$(path_without iperf)
+    export SANDBOX_HOST_PATH
+    printf '#!/bin/sh\nexit 0\n' > "$FAKE_BIN/python-ok"
+    chmod +x "$FAKE_BIN/python-ok"
+    orch --python "$FAKE_BIN/python-ok" --start-delay 0 --duration 1 all
+    assert_status 1 "$RUN_RC" "all with no iperf on the hosts: $RUN_OUT" || return 1
+    assert_contains "$RUN_OUT" "check-iperf: 2 host(s) not ready (h1, h2)" || return 1
+    assert_contains "$RUN_OUT" "check-iperf had 2 failure(s); aborting" || return 1
+    if grep -q 'iperf-orchestrator start-server' "$FAKE_SSH_LOG"; then
+        echo "a daemon was started after check-iperf failed:" >&2; cat "$FAKE_SSH_LOG" >&2; return 1
+    fi
+    : > "$FAKE_SSH_LOG"
+    orch --start-delay 0 --duration 1 all --keep-going
+    assert_contains "$RUN_OUT" "check-iperf had 2 failure(s); continuing (--keep-going)" || return 1
+    grep -q 'iperf-orchestrator start-server' "$FAKE_SSH_LOG" \
+        || { echo "--keep-going did not go on to start-servers: $RUN_OUT" >&2; return 1; }
+}
+
 # Without its script a host cannot run the round: run-tests stops there.
 test_run_tests_stops_when_distribution_fails() {
     h2_down
@@ -101,7 +146,7 @@ test_every_step_exits_zero_when_every_host_succeeds() {
     install_fake_ssh
     write_server_list h1 h2 >/dev/null
     local step
-    for step in start-servers create-scripts distribute-scripts collect-results stop-servers stop "cleanup --yes"; do
+    for step in check-iperf check-servers start-servers create-scripts distribute-scripts collect-results stop-servers stop "cleanup --yes"; do
         # shellcheck disable=SC2086
         orch $step
         assert_status 0 "$RUN_RC" "$step with every host up: $RUN_OUT" || return 1
@@ -116,6 +161,9 @@ EXIT_TESTS=(
     test_distribute_scripts_exits_nonzero_when_a_host_fails
     test_collect_results_exits_nonzero_when_a_host_fails
     test_cleanup_exits_nonzero_when_a_host_fails
+    test_check_iperf_exits_nonzero_when_a_host_is_not_ready
+    test_check_servers_exits_nonzero_when_a_host_is_not_reached
+    test_all_stops_at_check_iperf_when_a_host_is_not_ready
     test_run_tests_stops_when_distribution_fails
     test_run_tests_keep_going_runs_the_rest
     test_every_step_exits_zero_when_every_host_succeeds

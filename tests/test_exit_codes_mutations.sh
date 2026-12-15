@@ -38,6 +38,18 @@ MUTATIONS=$(cat <<'TABLE'
 ### test_cleanup_exits_nonzero_when_a_host_fails
 ---     _fleet_failed "cleanup: ${#PARALLEL_FAILED[@]} failure(s)"
 +++     true
+### test_check_iperf_exits_nonzero_when_a_host_is_not_ready
+---     _fleet_failed "check-iperf: ${#PARALLEL_FAILED[@]} host(s) not ready"
++++     true
+### test_check_servers_exits_nonzero_when_a_host_is_not_reached
+---     _fleet_failed "check-servers: ${#PARALLEL_FAILED[@]} host(s) could not be asked"
++++     true
+### test_check_servers_exits_nonzero_when_a_host_is_not_reached
+---         printf "%-30s UNREACHABLE\n" "$host"
++++         printf "%-30s UNREACHABLE\n" "$host"; return 0
+### test_all_stops_at_check_iperf_when_a_host_is_not_ready
+---     [ "$iperf_status" = INSTALLED ]
++++     true
 ### test_run_tests_stops_when_distribution_fails
 ---                 die "run-tests: distribute-scripts failed on
 +++                 warn "run-tests: distribute-scripts failed on

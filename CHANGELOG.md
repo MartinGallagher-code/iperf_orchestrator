@@ -4,6 +4,110 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0] - 2026-12-15
+
+The host checks, `--verbose` and `--dry-run`, fixed (shared_tools
+tickets IO-018 to IO-021, IO-030 and IO-036, found while writing the book
+on iperf-orchestrator). **These change what worked before**, as a major
+version would; they come as 3.1.0 because 3.0.0, the first major version
+of this series, has not been published: `check-iperf` and
+`check-servers` exit 1 for a host that is not ready or could not be
+asked, where they exited 0, so `all` and `run` stop a step earlier; and
+`--verbose`'s trace goes to the error output, not the standard output.
+Also: a host that cannot be reached is `UNREACHABLE`, not `MISSING` or
+`STOPPED`; `--dry-run` asks no host anything and writes nothing under the
+results directory; and `start-servers` says what is wrong with iperf on a
+host before it blames the port.
+
+### Changed
+
+- **`check-iperf` and `check-servers` exit 1 when a host is not ready**
+  (IO-020). Both exited 0 whatever they found. `check-iperf` now exits 1
+  when any host is `UNREACHABLE`, `MISSING` or `WRONG_VERSION`, and
+  `check-servers` when it could not ask a host (`UNREACHABLE`, or
+  `UNKNOWN`: neither `/proc` nor `ps` there), after printing every host;
+  the `WARN` line names them. A missing `mpstat` is not a failure, and
+  `RUNNING` and `STOPPED` are answers, not failures. `status` prints the
+  same tables and still exits 0. `all` (and so `run`) now stops at
+  `check-iperf`, before any daemon is started, instead of a step later at
+  `start-servers`; `--keep-going` goes on past it as before.
+- **`--verbose` traces on the error output, never in a host's answer**
+  (IO-030). The trace of each ssh/scp invocation went to the standard
+  output, where the commands that read a host's answer took it in:
+  `-v check-servers` said every host was `RUNNING`, `-v check-iperf`
+  and `-v status` misreported hosts, and `-v --bind` gave every run
+  script the trace as its peers' addresses. The trace now
+  goes to the error output (and the run's `orchestrator.log`), so the
+  tables and the peer addresses are the same with `-v` as without. In a
+  fan-out each host's trace is shown just before that host's lines; in
+  `rolling` mode it goes to the host's session log
+  (`logs/rolling_<host>.log`). The `DRY-RUN` lines go the same way.
+
+### Fixed
+
+- **`check-iperf` tells a host it cannot reach from one with no iperf**
+  (IO-018). A host without iperf was reported `WRONG_VERSION` (the
+  shell's "command not found" was read as a version), and a host ssh
+  could not reach was reported `MISSING`. It is now `MISSING` only when
+  the host answered and has no `iperf` command, and `UNREACHABLE` when
+  ssh failed (with `mpstat=?`; mpstat is not probed). An `iperf -v` that
+  says nothing is `WRONG_VERSION`. The "iperf2 + mpstat" table of
+  `status` follows. README has troubleshooting entries for `MISSING` and
+  `UNREACHABLE`.
+- **`check-servers` reports a host it could not ask as `UNREACHABLE`,
+  not `STOPPED`** (IO-019). An ssh failure was read as "no daemon", so a
+  host whose daemon was running but which could not be reached was
+  reported `STOPPED`. The Daemons part of `status` follows.
+- **`--dry-run` changes nothing here and reports no verdict it did not
+  get** (IO-036). The `DRY-RUN` lines were read as the hosts' answers
+  (`check-iperf` said `WRONG_VERSION`, `check-servers` `RUNNING`, `clean`
+  `CLEAN`), a dry run made a run directory and moved `latest` to it, and
+  `--dry-run run` and `--dry-run all` ended with "No CSV" and exit 1.
+  Now `check-iperf`, `check-servers`, `status` and `clean` print
+  `DRY-RUN  not asked (--dry-run)` for each host, and `clean` says
+  nothing was stopped or removed. A command that writes run files makes
+  no run directory under `RESULTS_BASE` and leaves `latest` alone: it
+  writes them to a directory of its own under `$TMPDIR` and names it.
+  With `--bind` no host is asked for its address, so the run scripts
+  connect to the login addresses. `--dry-run all` and `--dry-run run`
+  print every step's commands, skip the analysis and exit 0.
+- **`start-servers` says what is wrong when it cannot start iperf2**
+  (IO-021). Every failure got the advice about a taken port, including a
+  host with no iperf ("command not found") and one with iperf3 under
+  iperf's name. Now a host with no `iperf` command is told "iperf2 is not
+  installed", and one whose `iperf -v` says iperf 3 is told it has
+  iperf3, before any daemon is started. The port advice (and the note on
+  a daemon from before 2.13.0) is given only when the lines this start
+  wrote to the daemon's log show a bind failure; any other failure quotes
+  this start's last log line and names the log file on the host. README
+  has a troubleshooting entry for each case.
+
+### Tests
+
+- `tests/test_check_iperf_classifications.sh`: its shim now runs the
+  real probe against a fake `iperf` (or none); new tests for a host with
+  no iperf, a silent `iperf -v`, and, on the sandbox, a host without
+  iperf and an unreachable host (IO-018). `tests/test_ssh_workflow.sh`
+  expects `UNREACHABLE` and exit 1 for an unreachable host (IO-018,
+  IO-020).
+- `tests/test_own_daemons.sh`: `check-servers` and `status` say
+  `UNREACHABLE`, never `STOPPED`, for a host ssh cannot reach (IO-019);
+  `start-servers` names a missing iperf, an iperf3, and another failure
+  without the port advice, and keeps the advice for a taken port
+  (IO-021). `tests/test_own_daemons_mutations.sh`: 5 new mutations.
+- `tests/test_exit_codes.sh`: both checks exit 1 for a host not ready or
+  not reached, and `all` stops at `check-iperf` (and goes on with
+  `--keep-going`); both are in the every-step exit-0 loop (IO-020).
+  `tests/test_exit_codes_mutations.sh`: 4 new mutations.
+- New `tests/test_verbose_and_dry_run.sh`: `-v` leaves the tables of
+  `check-servers`, `check-iperf` and `status`, and the `--bind` peer
+  addresses, as they are without it (IO-030); `--dry-run` of `run`,
+  `clean`, the checks, `status` and `--bind` leaves `RESULTS_BASE` and
+  `latest` alone, says "not asked", and exits 0 (IO-036). Dry runs in
+  `test_pair_grid.sh`, `test_plan_and_verbs.sh` and `test_value_checks.sh`
+  now run with `TMPDIR` in the test's directory. Every new test fails on
+  2.13.2.
+
 ## [3.0.0] - 2026-12-15
 
 Settings, the plan file and the installed command, fixed (shared_tools

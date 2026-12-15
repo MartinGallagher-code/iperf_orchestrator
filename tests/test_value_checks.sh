@@ -180,7 +180,7 @@ test_ordinary_values_are_still_accepted() {
         assert_not_contains "$RUN_OUT" "refused" || return 1
         grep -q 'fe80::1%eth0' "$FAKE_SSH_LOG" || { echo "the hosts were not asked" >&2; cat "$FAKE_SSH_LOG" >&2; return 1; }
     done
-    orch --bandwidth 1m,2m --ssh-user svc-iperf_2 --single-server '[2001:db8::2]' \
+    TMPDIR="$TEST_TMPDIR" orch --bandwidth 1m,2m --ssh-user svc-iperf_2 --single-server '[2001:db8::2]' \
         --start-delay 0 --duration 1 --dry-run run-tests sequential-host
     assert_not_contains "$RUN_OUT" "refused" "$RUN_OUT" || return 1
 }

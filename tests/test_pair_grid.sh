@@ -138,9 +138,14 @@ EOF
 
 test_rolling_dry_run_restricts_peers() {
     write_grid_server_list
-    run_orch --dry-run --total-time 1 run-tests rolling
+    TMPDIR="$TEST_TMPDIR" run_orch --dry-run --total-time 1 run-tests rolling
     assert_status 0 "$RUN_RC" || return 1
-    local l1="$RESULTS_BASE/test-run/logs/rolling_h1.log"
+    # A dry run writes its session logs to a directory of its own, named in
+    # its output, not to a run directory under RESULTS_BASE (IO-036).
+    local d; d=$(printf '%s\n' "$RUN_OUT" | sed -n 's/.*this dry run writes its files to //p' | head -n 1)
+    [ -n "$d" ] && [ ! -e "$RESULTS_BASE/test-run" ] \
+        || { echo "the dry run's files are not in a directory of their own: $RUN_OUT" >&2; return 1; }
+    local l1="$d/logs/rolling_h1.log"
     assert_file_exists "$l1" || return 1
     assert_contains "$(cat "$l1")" 'PEERS=( "h2"' "h1 rolls only against h2" || return 1
     assert_not_contains "$(cat "$l1")" '"h3"' "h1 must not roll against h3" || return 1

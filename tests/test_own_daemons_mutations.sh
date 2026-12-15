@@ -25,9 +25,24 @@ MUTATIONS=$(cat <<'TABLE'
 ### test_start_servers_fails_when_the_port_is_taken
 ---     if _iolisten "$_iop"; then _ioup=1; break; else _iorc=$?; fi
 +++     _ioup=1; break
+### test_start_servers_fails_when_the_port_is_taken
+--- | grep -qiE 'bind failed|address already in use'; then
++++ | false; then
+### test_start_servers_says_what_is_wrong_with_iperf
+--- command -v iperf >/dev/null 2>&1 \\n    || {
++++ true \\n    || {
+### test_start_servers_says_what_is_wrong_with_iperf
+---     "iperf 3"*|iperf3*) echo
++++     "NEVER"*) echo
+### test_start_servers_says_what_is_wrong_with_iperf
+--- | grep -qiE 'bind failed|address already in use'; then
++++ | true; then
 ### test_check_servers_reports_only_its_daemon_on_its_port
 --- cd -- "$_iod" 2>/dev/null || exit 0\n[ -f "$_iopf" ] || exit 0
 +++ pgrep -ax iperf | head -n1; exit 0
+### test_check_servers_says_unreachable_not_stopped
+--- $_DAEMON_CHECK" 2>/dev/null); then
++++ $_DAEMON_CHECK" 2>/dev/null || true); then
 ### test_start_servers_records_and_stop_servers_stops_its_daemon
 ---     kill "$_iop" 2>/dev/null || true\n    _ioi=0
 +++     _ioi=0
