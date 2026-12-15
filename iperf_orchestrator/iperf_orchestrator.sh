@@ -2439,6 +2439,12 @@ cmd_start_servers() {
 }
 
 #------------------------------------------------------------------------------
+# Every run script samples the CPU for --duration plus this many seconds,
+# and waits for the sampler before it ends, so a round lasts at least
+# --duration + CPU_SAMPLE_TAIL seconds. `hints` sizes runs from the same
+# value.
+CPU_SAMPLE_TAIL=4
+
 cmd_create_scripts() {
     _ensure_run_id
     _validate_server_list
@@ -2650,7 +2656,7 @@ echo "\$(date '+%F %T') START \$SOURCE -> \${run_targets[*]}" >> "\$STATUS_FILE"
 # them apart. We always prepend a "# host=<original>" line so the parser
 # knows the unsanitized hostname even if the on-disk filename was
 # rewritten.
-SAMPLE_DURATION=\$(( DURATION + 4 ))
+SAMPLE_DURATION=\$(( DURATION + $CPU_SAMPLE_TAIL ))
 cpu_log="cpu_\${SOURCE_SAFE}_\${RUN_ID}.log"
 cpu_pid=""
 
@@ -2745,7 +2751,7 @@ if [ \${#run_targets[@]} -gt 0 ]; then
     done
 fi
 
-# Wait for the CPU sampler to finish its window. It runs for DURATION+4
+# Wait for the CPU sampler to finish its window. It runs for DURATION+$CPU_SAMPLE_TAIL
 # seconds so it captures a couple of post-test samples too.
 if [ -n "\$cpu_pid" ]; then
     wait "\$cpu_pid" 2>/dev/null || true
@@ -6643,15 +6649,20 @@ EOF
                 edges=$(( edges + ${GRID_TX_COUNT[$gh]:-0} ))
             done
         fi
-        local seq_secs=$(( edges * IPERF_DURATION ))
-        local par_secs=$(( START_DELAY + IPERF_DURATION ))
+        # A round lasts --duration plus the CPU sampler's tail; parallel
+        # rounds also wait --start-delay, sequential ones start at once.
+        local round=$(( IPERF_DURATION + CPU_SAMPLE_TAIL ))
+        local seq_secs=$(( edges * round ))
+        local par_secs=$(( START_DELAY + round ))
         echo
         echo "Sized for your fleet ($n hosts from ${SERVER_LIST_FILE##*/}):"
         echo "  parallel:        $edges directed tests at once; about ${par_secs}s wall"
-        echo "                   (start-delay $START_DELAY + duration $IPERF_DURATION)"
-        echo "  sequential-pair: $edges tests one at a time; about $(( seq_secs / 60 ))m$(( seq_secs % 60 ))s wall at duration=${IPERF_DURATION}s"
+        echo "                   (start-delay $START_DELAY + duration $IPERF_DURATION + CPU sampler ${CPU_SAMPLE_TAIL}s)"
+        echo "  sequential-pair: $edges tests one at a time, $edges rounds of ${round}s; about $(( seq_secs / 60 ))m$(( seq_secs % 60 ))s wall"
+        echo "                   (duration $IPERF_DURATION + CPU sampler ${CPU_SAMPLE_TAIL}s per round)"
         echo "  rolling:         runs for total-time=${IPERF_TOTAL_TIME}s; each host keeps"
         echo "                   <= host-flows=$IPERF_HOST_FLOWS probe(s) in flight"
+        echo "  (These leave out the time to open each round's SSH sessions.)"
     fi
 }
 

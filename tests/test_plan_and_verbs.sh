@@ -446,6 +446,23 @@ test_hints_sizes_estimates_to_the_fleet() {
     assert_contains "$RUN_OUT" "12 directed tests" "4 hosts = 12 directed edges" || return 1
 }
 
+test_hints_count_the_cpu_samplers_tail_in_each_round() {
+    # IO-072: every run script samples the CPU for --duration + 4 s and
+    # waits for it, so a round lasts at least 14 s at the default 10 s
+    # tests. Four hosts: 12 sequential-pair rounds of 14 s = 2m48s; the
+    # parallel round also waits --start-delay 30: 44 s.
+    write_server_list h1 h2 h3 h4 >/dev/null
+    run_orch hints
+    assert_contains "$RUN_OUT" "12 rounds of 14s; about 2m48s wall" || return 1
+    assert_contains "$RUN_OUT" "12 directed tests at once; about 44s wall" || return 1
+    assert_contains "$RUN_OUT" "leave out the time to open each round's SSH sessions" || return 1
+    # The estimate and the run script's sampler follow from one value.
+    grep -qF 'SAMPLE_DURATION=\$(( DURATION + $CPU_SAMPLE_TAIL ))' "$ORCH" || {
+        echo "the run script's sampler should use CPU_SAMPLE_TAIL" >&2; return 1; }
+    ! grep -q 'DURATION + 4 ))' "$ORCH" || {
+        echo "a literal 4-second tail is left in the script" >&2; return 1; }
+}
+
 # ---- runner ----------------------------------------------------------------
 
 run_test test_gen_writes_plan_with_hosts_and_settings
@@ -485,5 +502,6 @@ run_test test_clean_asks_on_a_terminal
 run_test test_clean_without_yes_refuses_off_a_terminal
 run_test test_hints_prints_goal_to_command_cheatsheet
 run_test test_hints_sizes_estimates_to_the_fleet
+run_test test_hints_count_the_cpu_samplers_tail_in_each_round
 
 report_tests

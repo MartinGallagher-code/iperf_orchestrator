@@ -497,11 +497,18 @@ A dry run contacts no host and changes nothing under `RESULTS_BASE`. Its `DRY-RU
 
 | Mode | What runs concurrently | Wall-clock at N=100, DUR=10 | When to use |
 |---|---|---|---|
-| `parallel` (default) | all hosts launch all of their clients at once after a synchronized start | ~1 × DURATION (~50s) | fabric stress testing: load everything at once and see what breaks |
-| `sequential-host` | one host at a time runs all of its clients in parallel | ~N × DURATION (~17 min) | clean numbers per host without inter-host interference |
-| `sequential-host --single-server HOST` | every *other* host targets just HOST, simultaneously (all→one) | ~1 × DURATION | incast: what one server's inbound looks like with the whole fleet converging on it |
-| `sequential-pair` | exactly one connection on the wire at any moment | ~N(N-1) × DURATION (~28 hr) | cleanest possible per-pair numbers; usually overkill |
+| `parallel` (default) | all hosts launch all of their clients at once after a synchronized start | START_DELAY + DURATION + 4 s (~44s) | fabric stress testing: load everything at once and see what breaks |
+| `sequential-host` | one host at a time runs all of its clients in parallel | ~N × (DURATION + 4 s) (~23 min) | clean numbers per host without inter-host interference |
+| `sequential-host --single-server HOST` | every *other* host targets just HOST, simultaneously (all→one) | START_DELAY + DURATION + 4 s (~44s) | incast: what one server's inbound looks like with the whole fleet converging on it |
+| `sequential-pair` | exactly one connection on the wire at any moment | ~N(N-1) × (DURATION + 4 s) (~38 h 30 min) | cleanest possible per-pair numbers; usually overkill |
 | `rolling` | each host independently picks its least-tested peer, runs one short iperf, repeats for `--total-time`; up to `--host-flows` concurrent flows per host | bounded by `--total-time` | only practical mode at very large N: per-host load is `--host-flows`, independent of fleet size |
+
+Each round lasts at least DURATION + 4 seconds, because every run script
+samples the CPU for that long and waits for the sampler before it ends;
+`parallel` and `--single-server` rounds also wait START_DELAY (default 30)
+for their synchronized start, and sequential rounds start at once. The
+figures leave out the time to open each round's SSH sessions. `hints` works
+out the same sums for your own fleet and settings.
 
 Every iperf client is additionally wrapped in a hard per-test time limit
 (coreutils `timeout` on the remote host, when present): iperf2's `-t` bounds
@@ -545,7 +552,7 @@ row enables. `create-scripts` logs the resulting client load (min / max /
 mean) so you can confirm the fan-out before the run starts.
 
 ### CPU sampling
-Each host runs `mpstat -P ALL 1 N` in the background, started right before iperf and running for `DURATION + 4` seconds. The fallback (`/proc/stat` deltas) kicks in if mpstat isn't installed; the parser detects which format it's reading.
+Each host runs `mpstat -P ALL 1 N` in the background, started right before iperf and running for `DURATION + 4` seconds; the run script waits for it, so every round lasts at least that long. The fallback (`/proc/stat` deltas) kicks in if mpstat isn't installed; the parser detects which format it's reading.
 
 The bar chart annotates each host's bar with peak CPU. Three patterns to watch for:
 
@@ -1120,7 +1127,7 @@ A second common surprise: `peak_total_pct` is 30% but `peak_softirq_pct` is 100%
 ## Limitations and known gaps
 
 - **No automatic retry on transient SSH failures.** If `start-servers` fails on one host, the orchestrator reports it and moves on (`all` aborts unless `--keep-going` is passed). Re-run the subcommand to pick up stragglers.
-- **`sequential-pair` at N=100 takes ~28 hours.** The cleanest mode is also the slowest: it runs all `N(N-1)` directed tests one at a time. If you want sequential-pair-quality numbers in less time, the right approach is round-robin tournament scheduling (pack the `N(N-1)` directed edges into ~N-1 rounds where every host sends at most one flow and receives at most one per round). Not implemented; would be moderate complexity.
+- **`sequential-pair` at N=100 takes ~38.5 hours.** The cleanest mode is also the slowest: it runs all `N(N-1)` directed tests one at a time. If you want sequential-pair-quality numbers in less time, the right approach is round-robin tournament scheduling (pack the `N(N-1)` directed edges into ~N-1 rounds where every host sends at most one flow and receives at most one per round). Not implemented; would be moderate complexity.
 - **Heatmap above ~60 hosts loses cell labels.** This is by design — they're unreadable at that density — but it means you have to read the colormap or the CSV for exact values.
 - **Asymmetric NIC speeds aren't auto-handled.** If half your fleet is 1G and half is 10G, the heatmap colormap is dominated by the 10G hosts and the 1G hosts all look very red. Acceptable for our use case ("uniform fleet"); for a heterogeneous fleet you'd want per-pair expected-bandwidth normalization.
 - **No UDP testing.** Fabric stress testing usually wants TCP because that's what real workloads do; if you specifically need UDP loss/jitter measurements, the iperf invocation in the generated run script needs `-u` and the parser needs to read different CSV columns.
