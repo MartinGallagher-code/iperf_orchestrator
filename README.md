@@ -1102,6 +1102,8 @@ Every subcommand is safe to re-run individually. Common workflows:
 ls results/
 ```
 
+**`status`'s progress lines.** For the latest run (or `--run-id`), `status` shows one line per host, from the host's status file and its count of test logs: `NOT-STARTED` (its own tests have not begun), `RUNNING n/N tests` with the last line its status file holds, `DONE n/N tests`, `INTERRUPTED`, or `UNREACHABLE`. `N` is what the run gives the host in its mode: its directed pairs (a pair grid's row) times `--host-flows`, and `--host-flows` for a `--single-server` sender. A `sequential-pair` host's status file ends in `DONE` after each of its rounds, so until its last round is in, or the run has ended, it shows `WAITING n/N tests (between its rounds)`. The `--single-server` target sends nothing and shows `TARGET    receiving from K host(s)` (`received` once the run has ended). `run-tests` records the run's mode and target in `.run_start` in the run directory as the run starts, and `.run_mode` when it ends; a run with no `.run_start` (made by an earlier version) is read as `parallel`. Earlier versions read every run that way, so a `sequential-pair` host read `DONE 1/2 tests` between its rounds, a `--single-server` sender `DONE 1/2 tests`, and the target `NOT-STARTED` throughout.
+
 ### Shared-FS safety on the remotes
 
 `REMOTE_DIR` (default `/tmp/iperf_orchestrator`) can point at a shared filesystem (NFS home, GPFS, etc.) while a run is in flight. Every remote-side file the orchestrator creates embeds both the sanitized hostname and the run-id, so hosts sharing the directory, and simultaneous or back-to-back runs, never overwrite each other's files.
@@ -1258,7 +1260,9 @@ A second common surprise: `peak_total_pct` is 30% but `peak_softirq_pct` is 100%
 results/
   latest -> 2026-05-05_14-22-01    # symlink to most recent run
   2026-05-05_14-22-01/
-    .run_mode                      # parallel | sequential-host | sequential-pair | rolling
+    .run_start                     # mode=... (and single_server=HOST), written as the run starts
+    .run_mode                      # parallel | sequential-host | sequential-pair | rolling,
+                                   # written when the run's tests end
     scripts/
       run_<host>_<run-id>.sh       # generated per-host run scripts (not rolling)
     logs/

@@ -2166,9 +2166,15 @@ _run_log_pred() {
 # hosts the run never reached; the expected total (per-host directed edges
 # x host-flows) only holds for parallel/sequential modes, so it is shown
 # only when a status file exists (rolling mode has none and its log count
-# just grows).
+# just grows). The run's mode, read by _status_once from the record
+# run-tests writes as it starts (IO-074), refines the reading: a
+# sequential-pair host's status file ends in DONE after each of its
+# rounds, so it is DONE only once its count is in or the run has ended,
+# and WAITING between rounds; a --single-server sender owes host-flows
+# tests, and the target, which sends none, is shown as the target.
 _worker_run_progress() {
     local host="$1" run="$_PROGRESS_RUN_ID" expected="${_PROGRESS_EXPECTED:-}"
+    local mode="${_PROGRESS_MODE:-}" over="${_PROGRESS_OVER:-0}"
     # Pair grids give each host its own expected count (see _status_once).
     if [ -n "${_PROGRESS_EXPECTED_MAP[$host]:-}" ]; then
         expected="${_PROGRESS_EXPECTED_MAP[$host]}"
@@ -2195,6 +2201,17 @@ _worker_run_progress() {
         return 0
     fi
     [ "${IPERF_DRY_RUN:-0}" = "1" ] && { _dry_run_row "$host"; return 0; }
+    if [ -n "${_PROGRESS_TARGET:-}" ] && [ "$host" = "$_PROGRESS_TARGET" ]; then
+        case "$out" in
+            *'|'*INTERRUPTED*) printf '%-30s INTERRUPTED (the --single-server target)\n' "$host" ;;
+            *) if [ "$over" = 1 ]; then
+                   printf '%-30s TARGET    received from %s host(s)\n' "$host" "${_PROGRESS_SENDERS:-0}"
+               else
+                   printf '%-30s TARGET    receiving from %s host(s)\n' "$host" "${_PROGRESS_SENDERS:-0}"
+               fi ;;
+        esac
+        return 0
+    fi
     case "$out" in
         NOT-STARTED)
             printf '%-30s NOT-STARTED\n' "$host" ;;
@@ -2204,7 +2221,13 @@ _worker_run_progress() {
             [ -n "$expected" ] && [ -n "$last" ] && total="/$expected"
             case "$last" in
                 *INTERRUPTED*) printf '%-30s INTERRUPTED %s%s tests\n' "$host" "$logs" "$total" ;;
-                *DONE*) printf '%-30s DONE      %s%s tests\n' "$host" "$logs" "$total" ;;
+                *DONE*)
+                    if [ "$mode" = sequential-pair ] && [ "$over" != 1 ] \
+                       && [ -n "$expected" ] && [ "$logs" -lt "$expected" ] 2>/dev/null; then
+                        printf '%-30s WAITING   %s%s tests (between its rounds)\n' "$host" "$logs" "$total"
+                    else
+                        printf '%-30s DONE      %s%s tests\n' "$host" "$logs" "$total"
+                    fi ;;
                 '')     printf '%-30s RUNNING   %s tests so far\n' "$host" "$logs" ;;
                 *)      printf '%-30s RUNNING   %s%s tests   %s\n' "$host" "$logs" "$total" "$last" ;;
             esac ;;
@@ -2301,6 +2324,28 @@ _status_once() {
                 while IFS= read -r ph; do
                     [ -n "$ph" ] || continue
                     _PROGRESS_EXPECTED_MAP[$ph]=$(( ${GRID_TX_COUNT[$ph]:-0} * IPERF_HOST_FLOWS ))
+                done < <(read_servers)
+            fi
+            # The run's mode and --single-server target, as run-tests
+            # recorded them when the run started (IO-074); a run with no
+            # record is read as parallel. It has ended once .run_mode,
+            # written as it ends, is no older than the record.
+            local rec="$RESULTS_BASE/$prun/.run_start"
+            _PROGRESS_MODE="" _PROGRESS_TARGET="" _PROGRESS_SENDERS=0 _PROGRESS_OVER=0
+            if [ -f "$rec" ]; then
+                _PROGRESS_MODE=$(sed -n 's/^mode=//p' "$rec" | head -n 1)
+                _PROGRESS_TARGET=$(sed -n 's/^single_server=//p' "$rec" | head -n 1)
+                [ -f "$RESULTS_BASE/$prun/.run_mode" ] && ! [ "$rec" -nt "$RESULTS_BASE/$prun/.run_mode" ] \
+                    && _PROGRESS_OVER=1
+            fi
+            if [ -n "$_PROGRESS_TARGET" ]; then
+                # One test (x host-flows) for each sender, to the target.
+                _PROGRESS_EXPECTED=$IPERF_HOST_FLOWS
+                _PROGRESS_EXPECTED_MAP=()
+                local ph
+                while IFS= read -r ph; do
+                    [ -n "$ph" ] && [ "$ph" != "$_PROGRESS_TARGET" ] || continue
+                    pair_enabled "$ph" "$_PROGRESS_TARGET" && _PROGRESS_SENDERS=$((_PROGRESS_SENDERS + 1))
                 done < <(read_servers)
             fi
             echo
@@ -3143,6 +3188,13 @@ cmd_run_tests() {
     local n_hosts; n_hosts=$(read_servers | wc -l)
     [ "$n_hosts" -ge 2 ] || die "run-tests needs at least 2 hosts (got $n_hosts)"
     log "Mode: $mode  Run ID: $RUN_ID"
+    # What `status` needs to read a run's progress while it runs (IO-074):
+    # its mode and any --single-server target. .run_mode is written only
+    # when the run ends.
+    {
+        printf 'mode=%s\n' "$mode"
+        [ -z "$IPERF_SINGLE_SERVER" ] || printf 'single_server=%s\n' "$IPERF_SINGLE_SERVER"
+    } > "$RESULTS_DIR/.run_start"
     # Rounds add to their hosts' run logs (IO-054): start this run's empty.
     if [ "$mode" != rolling ]; then
         while IFS= read -r h; do
