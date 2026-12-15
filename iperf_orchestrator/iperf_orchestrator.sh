@@ -4737,11 +4737,14 @@ TESTS = {
         ("unit", "%"), ("higher", "good"), ("palette", "rdbu"),
         ("min", "0"), ("max", "200"), ("agg", "median"), ("decimals", "0"),
         ("short", "RELIN"), ("label", "Received throughput vs run median")],
-    # agg=max so a collapsed rack shows its most lopsided pair, not an
-    # average that hides it.
+    # agg=median, for the reason rel_median gives against min: on a full
+    # mesh every host shares a pair with a lopsided host, so max paints every
+    # host with that pair's gap and the host at fault looks like the rest.
+    # Its own pairs are all lopsided, so its median stands out. (Switch it to
+    # max in the viewer for the most lopsided pair on each host.)
     "asymmetry": [
         ("unit", "%"), ("higher", "bad"), ("min", "0"), ("max", "100"),
-        ("agg", "max"), ("decimals", "0"),
+        ("agg", "median"), ("decimals", "0"),
         ("short", "ASYM"), ("label", "Direction asymmetry within a pair")],
     # What was asked for versus what arrived: with --bandwidth, iperf2 was
     # told to aim at a rate, and falling short of it is a finding whatever

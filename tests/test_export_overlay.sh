@@ -407,6 +407,11 @@ test_export_overlay_metadata_pins_percentages_to_a_real_scale() {
     local rel_agg
     rel_agg=$(printf '%s\n' "$meta" | awk -F'\t' '$2=="iperf_rel_median"' | grep -o 'agg=[a-z]*')
     assert_eq "agg=median" "$rel_agg" "relative throughput aggregates by median" || return 1
+    # The same trap with max: every host shares a pair with a lopsided host,
+    # so max paints them all with that pair's gap. The median finds the host.
+    local asym_agg
+    asym_agg=$(printf '%s\n' "$meta" | awk -F'\t' '$2=="iperf_asymmetry"' | grep -o 'agg=[a-z]*')
+    assert_eq "agg=median" "$asym_agg" "pair asymmetry aggregates by median" || return 1
     # The relative overlay diverges around 100%: faster and slower read
     # differently, not just "more is bluer".
     assert_contains "$meta" "palette=rdbu	min=0	max=200" "relative throughput diverges at 100" || return 1

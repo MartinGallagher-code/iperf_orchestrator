@@ -630,7 +630,13 @@ things the raw Mb/s cannot:
 - **`iperf_asymmetry`** is the shape a duplex mismatch, a one-way policer or a
   congested return path makes — a pair whose two directions disagree. It is
   credited to both ends (either NIC can be the cause) and aggregates with
-  `max`.
+  `median`, for the reason `iperf_rel_median` does not use `min`: on a mesh
+  every host shares a pair with a lopsided host, so `max` would paint every
+  host with that one pair's gap, the host at fault no different from the
+  rest, while the median picks out the host whose pairs are lopsided. A single
+  bad pair between two otherwise healthy hosts does not move it; that shows in
+  `iperf_mbps_out`/`iperf_mbps_in`, and switching to `max` in the viewer shows
+  the most lopsided pair on each host.
 - **`iperf_ok_pct`** keeps a mostly-broken host from hiding behind its one good
   link. Sent and received directions are tallied separately and the **worse**
   side is the value, with `sent=`/`recv=` metadata naming which one failed: a
