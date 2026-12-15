@@ -1261,11 +1261,12 @@ pair_enabled() {
 # script is generated or any host is contacted: it must exist, and every
 # entry must be a host name or address (_host_ok), so a URL, a user@host,
 # two names on one line or a name with a quote in it is refused here
-# rather than failing at ssh (shared_tools IO-002). Duplicates only warn.
+# rather than failing at ssh (shared_tools IO-002). An entry listed twice,
+# or two that would share file names, is refused too (IO-038).
 _validate_server_list() {
     [ -n "$SERVER_LIST_FILE" ] && [ -f "$SERVER_LIST_FILE" ] \
         || die "no server list. Pass --servers <file> or set IPERF_SERVERS"
-    local hosts h bad=() dups
+    local hosts h bad=()
     hosts=$(read_servers)
     if [ "${_IPERF_NO_VALUE_CHECKS:-0}" != 1 ]; then
         while IFS= read -r h; do
@@ -1277,8 +1278,51 @@ _validate_server_list() {
             die "server list $(_cmt "$SERVER_LIST_FILE"): not a host name or address: $list ($_HOST_RULE). No host was contacted."
         fi
     fi
-    dups=$(printf '%s\n' "$hosts" | sort | uniq -d)
-    [ -z "$dups" ] || warn "server list has duplicate hostnames: $(echo $dups)"
+    # The same entry twice, or two entries that differ only where file
+    # names have '_' (_sanitize_host: node:1 and node_1 both get
+    # run_node_1_<run-id>.sh), would write over each other's run scripts and
+    # logs. 2.13.2 warned about the first, and the run failed later in
+    # create-scripts; it missed the second. Both are refused now, naming
+    # every such entry (IO-038).
+    local files key e n same list dup=() clash=() order=()
+    local -A first=() all=()
+    files=$(_sanitize_host "$hosts")
+    while IFS= read -r h && IFS= read -r key <&3; do
+        [ -n "$h" ] || continue
+        if [ -z "${first[$key]+x}" ]; then
+            first[$key]="$h"; all[$key]="$h"
+        else
+            [ "${all[$key]}" = "${first[$key]}" ] && order+=("$key")
+            all[$key]+=$'\n'"$h"
+        fi
+    done <<< "$hosts" 3<<< "$files"
+    for key in ${order[@]+"${order[@]}"}; do
+        n=0 same=1 list=""
+        while IFS= read -r e; do
+            n=$((n + 1))
+            [ "$e" = "${first[$key]}" ] || same=0
+            list+="${list:+, }$(_shown "$e")"
+        done <<< "${all[$key]}"
+        if [ "$same" = 1 ]; then
+            dup+=("$(_shown "${first[$key]}") ($n times)")
+        elif [ "$n" -eq 2 ]; then
+            clash+=("$list (both $(_shown "$key") in file names)")
+        else
+            clash+=("$list (all $(_shown "$key") in file names)")
+        fi
+    done
+    if [ "${#dup[@]}" -gt 0 ] || [ "${#clash[@]}" -gt 0 ]; then
+        local what="" i
+        if [ "${#dup[@]}" -gt 0 ]; then
+            what="the same entry more than once: ${dup[0]}"
+            for ((i = 1; i < ${#dup[@]}; i++)); do what+=", ${dup[$i]}"; done
+        fi
+        if [ "${#clash[@]}" -gt 0 ]; then
+            what+="${what:+; }entries that would share file names: ${clash[0]}"
+            for ((i = 1; i < ${#clash[@]}; i++)); do what+="; ${clash[$i]}"; done
+        fi
+        die "server list $(_cmt "$SERVER_LIST_FILE"): $what. List each host once; file names turn ':', '/', '[', ']', spaces and tabs into '_', so no two entries may differ only there. No host was contacted."
+    fi
 }
 
 #------------------------------------------------------------------------------
