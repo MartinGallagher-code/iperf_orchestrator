@@ -69,40 +69,40 @@ test_collect_results_dies_when_no_server_list() {
 # ---- #2: invalid numeric flags --------------------------------------------
 
 test_invalid_port_rejected() {
-    run_orch --port=notanumber help
+    run_orch --port=notanumber hints
     assert_status 2 "$RUN_RC" || return 1
     assert_contains "$RUN_OUT" "IPERF_PORT" || return 1
 }
 
 test_port_above_max_rejected() {
-    run_orch --port=99999 help
+    run_orch --port=99999 hints
     assert_status 2 "$RUN_RC" || return 1
     assert_contains "$RUN_OUT" "65535" || return 1
 }
 
 test_duration_zero_rejected() {
-    run_orch --duration=0 help
+    run_orch --duration=0 hints
     assert_status 2 "$RUN_RC" || return 1
     assert_contains "$RUN_OUT" "DURATION" || return 1
 }
 
 test_parallel_zero_rejected() {
-    run_orch --streams=0 help
+    run_orch --streams=0 hints
     assert_status 2 "$RUN_RC" || return 1
 }
 
 test_parallel_garbage_rejected() {
-    run_orch --streams=foo help
+    run_orch --streams=foo hints
     assert_status 2 "$RUN_RC" || return 1
 }
 
 test_start_delay_zero_is_allowed() {
-    run_orch --start-delay=0 help
+    run_orch --start-delay=0 hints
     assert_status 0 "$RUN_RC" || return 1
 }
 
 test_start_delay_garbage_rejected() {
-    run_orch --start-delay=hi help
+    run_orch --start-delay=hi hints
     assert_status 2 "$RUN_RC" || return 1
 }
 

@@ -169,6 +169,77 @@ test_help_flag_after_double_dash_is_the_commands_argument() {
     assert_eq "" "$(cat "$FAKE_SSH_LOG")" || return 1
 }
 
+# ---- Help and version run whatever is set (IO-034) ---------------------------
+#
+# They are what someone runs to find out what is wrong. 2.13.2 stopped them
+# on a named plan that does not exist (exit 1) and on a number out of range
+# (exit 2); every other command still refuses both.
+
+test_help_runs_with_a_missing_named_plan() {
+    run_orch --plan nope.conf help
+    assert_status 0 "$RUN_RC" "help should run with a missing plan" || return 1
+    assert_contains "$RUN_OUT" "USAGE:" || return 1
+    assert_not_contains "$RUN_OUT" "plan file not found" || return 1
+}
+
+test_version_flag_runs_with_a_missing_named_plan() {
+    run_orch --plan nope.conf --version
+    assert_status 0 "$RUN_RC" "--version should run with a missing plan" || return 1
+    assert_contains "$RUN_OUT" "iperf-orchestrator " || return 1
+    assert_not_contains "$RUN_OUT" "plan file not found" || return 1
+}
+
+test_banner_runs_with_a_missing_named_plan() {
+    run_orch --plan nope.conf
+    assert_status 0 "$RUN_RC" "the banner should run with a missing plan" || return 1
+    assert_contains "$RUN_OUT" "Quick start" || return 1
+}
+
+test_version_runs_with_a_port_out_of_range() {
+    run_orch --port 70000 version
+    assert_status 0 "$RUN_RC" "version should run with --port 70000" || return 1
+    if ! echo "$RUN_OUT" | grep -qE '^iperf-orchestrator [0-9]+\.[0-9]+\.[0-9]+$'; then
+        echo "version should print the version line, got: $RUN_OUT" >&2
+        return 1
+    fi
+}
+
+test_help_advanced_shows_and_flags_a_refused_number() {
+    run_orch --ssh-jobs x help-advanced
+    assert_status 0 "$RUN_RC" "help-advanced should run with --ssh-jobs x" || return 1
+    assert_contains "$RUN_OUT" "GLOBAL FLAGS" || return 1
+    assert_contains "$RUN_OUT" "IPERF_SSH_JOBS=x" "the value as it stands" || return 1
+    assert_contains "$RUN_OUT" "WARN: IPERF_SSH_JOBS / --ssh-jobs must be a non-negative integer (got 'x')" \
+        "help-advanced should say the value would be refused" || return 1
+}
+
+test_help_advanced_marks_a_missing_plan_not_found() {
+    run_orch --plan nope.conf help-advanced
+    assert_status 0 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "Plan file:    nope.conf (not found" || return 1
+}
+
+test_help_flag_runs_with_a_bad_number_in_the_cwd_plan() {
+    printf '# streams=four\nh1\nh2\n' > iperf_plan.conf
+    run_orch --help
+    assert_status 0 "$RUN_RC" "--help should run despite streams=four in the plan" || return 1
+    assert_contains "$RUN_OUT" "USAGE:" || return 1
+    assert_not_contains "$RUN_OUT" "must be a non-negative integer" || return 1
+    # IPERF_VERBOSITY is one of the numbers too.
+    IPERF_VERBOSITY=x run_orch --help
+    assert_status 0 "$RUN_RC" "--help should run despite IPERF_VERBOSITY=x" || return 1
+    assert_not_contains "$RUN_OUT" "integer expression" || return 1
+}
+
+test_other_commands_still_refuse_them() {
+    run_orch --port 70000 hints
+    assert_status 2 "$RUN_RC" "hints should still refuse --port 70000" || return 1
+    assert_contains "$RUN_OUT" "IPERF_PORT / --port must be <= 65535 (got 70000)" || return 1
+    run_orch --plan nope.conf status
+    assert_status 1 "$RUN_RC" "status should still refuse a missing plan" || return 1
+    assert_contains "$RUN_OUT" "plan file not found: nope.conf" || return 1
+}
+
 run_test test_help_with_no_args_prints_first_run_banner
 run_test test_help_explicit_subcommand
 run_test test_help_dash_h_flag
@@ -185,5 +256,13 @@ run_test test_help_flag_after_run_prints_help
 run_test test_help_advanced_flag_after_a_command
 run_test test_version_flag_after_start_servers_prints_version
 run_test test_help_flag_after_double_dash_is_the_commands_argument
+run_test test_help_runs_with_a_missing_named_plan
+run_test test_version_flag_runs_with_a_missing_named_plan
+run_test test_banner_runs_with_a_missing_named_plan
+run_test test_version_runs_with_a_port_out_of_range
+run_test test_help_advanced_shows_and_flags_a_refused_number
+run_test test_help_advanced_marks_a_missing_plan_not_found
+run_test test_help_flag_runs_with_a_bad_number_in_the_cwd_plan
+run_test test_other_commands_still_refuse_them
 
 report_tests

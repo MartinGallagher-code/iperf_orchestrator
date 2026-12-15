@@ -259,23 +259,23 @@ test_status_after_no_runs_still_succeeds() {
 
 test_validate_uint_helper_rejects_negative_via_dash() {
     # The helper's case pattern '*[!0-9]*' rejects the leading '-'.
-    run_orch --port=-1 help
+    run_orch --port=-1 hints
     assert_status 2 "$RUN_RC" "negative integer should be rejected" || return 1
 }
 
 test_validate_uint_helper_rejects_leading_plus() {
     # '+5' contains a non-digit '+'; rejected.
-    run_orch --duration=+5 help
+    run_orch --duration=+5 hints
     assert_status 2 "$RUN_RC" "leading plus should be rejected" || return 1
 }
 
 test_validate_uint_helper_rejects_decimals() {
-    run_orch --port=80.5 help
+    run_orch --port=80.5 hints
     assert_status 2 "$RUN_RC" "decimal should be rejected" || return 1
 }
 
 test_jobs_one_is_minimum_acceptable() {
-    run_orch --ssh-jobs=1 help
+    run_orch --ssh-jobs=1 hints
     assert_status 0 "$RUN_RC" "--ssh-jobs=1 should be accepted" || return 1
 }
 

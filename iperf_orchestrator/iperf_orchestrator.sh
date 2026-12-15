@@ -578,24 +578,29 @@ _validate_uint() {
     esac
     [ "$val" -ge "$min" ] || _flag_die "$name must be >= $min (got $val)"
 }
-# A number from the plan is refused naming the plan's key and file too.
-_validate_uint "IPERF_SSH_JOBS / --ssh-jobs$(_plan_src IPERF_SSH_JOBS ssh_jobs)"           "$IPERF_SSH_JOBS"     1
-_validate_uint "IPERF_PORT / --port$(_plan_src IPERF_PORT port)"           "$IPERF_PORT"     1
-_validate_uint "IPERF_DURATION / --duration$(_plan_src IPERF_DURATION duration)"   "$IPERF_DURATION" 1
-_validate_uint "IPERF_STREAMS / --streams$(_plan_src IPERF_STREAMS streams)"   "$IPERF_STREAMS" 1
-_validate_uint "START_DELAY / --start-delay$(_plan_src START_DELAY start_delay)"   "$START_DELAY"    0
-_validate_uint "IPERF_TOTAL_TIME / --total-time$(_plan_src IPERF_TOTAL_TIME total_time)" "$IPERF_TOTAL_TIME" 1
-# Empty stays empty (auto: duration + 30); 0 explicitly disables the cap.
-[ -z "$IPERF_TEST_TIMEOUT" ] || _validate_uint "IPERF_TEST_TIMEOUT / --test-timeout" "$IPERF_TEST_TIMEOUT" 0
-_validate_uint "IPERF_HOST_FLOWS / --host-flows$(_plan_src IPERF_HOST_FLOWS host_flows)"           "$IPERF_HOST_FLOWS"      1
-_validate_uint "IPERF_VERBOSITY"               "$IPERF_VERBOSITY" 0
-[ "$IPERF_VERBOSITY" -le 2 ] || _flag_die "IPERF_VERBOSITY must be 0, 1, or 2 (got $IPERF_VERBOSITY)"
-# Sanity-warn (don't die) on suspicious --ssh-jobs values. Past ~256 you're
-# likely about to OOM the orchestrator host or saturate its FD table.
-if [ "$IPERF_SSH_JOBS" -gt 256 ]; then
-    echo "iperf-orchestrator: WARN: --ssh-jobs=$IPERF_SSH_JOBS is unusually high; ssh fan-out may exhaust file descriptors" >&2
-fi
-[ "$IPERF_PORT" -le 65535 ] || _flag_die "IPERF_PORT / --port$(_plan_src IPERF_PORT port) must be <= 65535 (got $IPERF_PORT)"
+# The number checks run from the dispatcher once the command is known
+# (IO-034): help, help-advanced, version and the bare banner run whatever is
+# set, as the other value checks below already let them. A number from the
+# plan is refused naming the plan's key and file too.
+_validate_numbers() {
+    _validate_uint "IPERF_SSH_JOBS / --ssh-jobs$(_plan_src IPERF_SSH_JOBS ssh_jobs)"           "$IPERF_SSH_JOBS"     1
+    _validate_uint "IPERF_PORT / --port$(_plan_src IPERF_PORT port)"           "$IPERF_PORT"     1
+    _validate_uint "IPERF_DURATION / --duration$(_plan_src IPERF_DURATION duration)"   "$IPERF_DURATION" 1
+    _validate_uint "IPERF_STREAMS / --streams$(_plan_src IPERF_STREAMS streams)"   "$IPERF_STREAMS" 1
+    _validate_uint "START_DELAY / --start-delay$(_plan_src START_DELAY start_delay)"   "$START_DELAY"    0
+    _validate_uint "IPERF_TOTAL_TIME / --total-time$(_plan_src IPERF_TOTAL_TIME total_time)" "$IPERF_TOTAL_TIME" 1
+    # Empty stays empty (auto: duration + 30); 0 explicitly disables the cap.
+    [ -z "$IPERF_TEST_TIMEOUT" ] || _validate_uint "IPERF_TEST_TIMEOUT / --test-timeout" "$IPERF_TEST_TIMEOUT" 0
+    _validate_uint "IPERF_HOST_FLOWS / --host-flows$(_plan_src IPERF_HOST_FLOWS host_flows)"           "$IPERF_HOST_FLOWS"      1
+    _validate_uint "IPERF_VERBOSITY"               "$IPERF_VERBOSITY" 0
+    [ "$IPERF_VERBOSITY" -le 2 ] || _flag_die "IPERF_VERBOSITY must be 0, 1, or 2 (got $IPERF_VERBOSITY)"
+    # Sanity-warn (don't die) on suspicious --ssh-jobs values. Past ~256 you're
+    # likely about to OOM the orchestrator host or saturate its FD table.
+    if [ "$IPERF_SSH_JOBS" -gt 256 ]; then
+        echo "iperf-orchestrator: WARN: --ssh-jobs=$IPERF_SSH_JOBS is unusually high; ssh fan-out may exhaust file descriptors" >&2
+    fi
+    [ "$IPERF_PORT" -le 65535 ] || _flag_die "IPERF_PORT / --port$(_plan_src IPERF_PORT port) must be <= 65535 (got $IPERF_PORT)"
+}
 
 #------------------------------------------------------------------------------
 # Values that can never be valid (shared_tools IO-002)
@@ -1972,11 +1977,20 @@ CONFIG (env vars; CLI flags above take precedence, plan values yield):
     PYTHON_BIN=$PYTHON_BIN
 
 FILES:
-    Plan file:    ${PLAN_FILE:-(none; 'gen' writes ./$PLAN_FILE_DEFAULT)}
+    Plan file:    ${PLAN_FILE:-(none; 'gen' writes ./$PLAN_FILE_DEFAULT)}${_PLAN_MISSING:+ (not found: every command but gen, help and version stops on it)}
     Server list:  ${SERVER_LIST_FILE:-(unset)}
     Results base: $RESULTS_BASE
     Latest run:   $RESULTS_BASE/latest -> ...
 EOF
+    # help-advanced shows each setting as it stands, a refused one too, and
+    # says what every other command would refuse at startup (IO-034).
+    local refused
+    if ! refused=$( { _validate_numbers; _validate_values; } 2>&1 >/dev/null ); then
+        refused="${refused##*$'\n'}"
+        refused="${refused#iperf-orchestrator: }"
+        refused="${refused% Nothing was run and no host was contacted.}"
+        warn "$refused -- every command but help, help-advanced and version stops on it (exit 2)"
+    fi
 }
 
 #------------------------------------------------------------------------------
@@ -6693,18 +6707,31 @@ if [ -n "$_HELP_REQ" ]; then
     esac
 fi
 
+# A number that fails its check stops every command but help, help-advanced,
+# version and the bare banner, which run whatever is set (IO-034). Checked
+# first, as when these checks ran before the dispatcher.
+case "$cmd" in
+    ""|help|-h|--help|help-advanced|--help-advanced|version|--version) ;;
+    *) _validate_numbers ;;
+esac
+
 # A plan named explicitly (--plan / $IPERF_PLAN) that doesn't exist is an
-# error for every command except `gen`, which is how the file gets created.
-if [ -n "${_PLAN_MISSING:-}" ] && [ "$cmd" != "gen" ]; then
-    die "plan file not found: $_PLAN_MISSING (run '$PROG gen' to create it)"
+# error for every command except `gen`, which is how the file gets created,
+# and help, help-advanced, version and the banner (IO-034).
+if [ -n "${_PLAN_MISSING:-}" ]; then
+    case "$cmd" in
+        gen|""|help|-h|--help|help-advanced|--help-advanced|version|--version) ;;
+        *) die "plan file not found: $_PLAN_MISSING (run '$PROG gen' to create it)" ;;
+    esac
 fi
 
 # A plan nobody named, picked up because ./iperf_plan.conf exists, is said
 # out loud (shared_tools IO-005): it sets every setting, remote_dir= and
 # ssh_user= included, and a directory can hold someone else's plan. On
-# stderr, so output piped elsewhere is unchanged; --quiet hides it.
+# stderr, so output piped elsewhere is unchanged; --quiet hides it. (For
+# help and version IPERF_VERBOSITY is unchecked, hence the 2>/dev/null.)
 if [ "$_PLAN_EXPLICIT" = 0 ] && [ -n "$PLAN_FILE" ] && [ -f "$PLAN_FILE" ] \
-   && [ "${IPERF_VERBOSITY:-1}" -ge 1 ]; then
+   && [ "${IPERF_VERBOSITY:-1}" -ge 1 ] 2>/dev/null; then
     case "$cmd" in
         ""|help|-h|--help|help-advanced|--help-advanced|version|--version) ;;
         *) echo "[$(ts)] Using plan $(_plan_name) from the current directory (--plan FILE or IPERF_PLAN picks another)" >&2 ;;

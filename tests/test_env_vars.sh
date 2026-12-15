@@ -188,12 +188,12 @@ test_all_env_vars_set_at_once_dont_collide() {
 # ---- Validation also applies to env-only invocation -------------------
 
 test_env_var_invalid_int_is_rejected() {
-    IPERF_PORT=garbage run_orch help-advanced
+    IPERF_PORT=garbage run_orch hints
     assert_status 2 "$RUN_RC" "garbage IPERF_PORT env var should be rejected" || return 1
 }
 
 test_env_var_zero_jobs_is_rejected() {
-    IPERF_SSH_JOBS=0 run_orch help-advanced
+    IPERF_SSH_JOBS=0 run_orch hints
     assert_status 2 "$RUN_RC" "IPERF_SSH_JOBS=0 env var should be rejected" || return 1
 }
 
