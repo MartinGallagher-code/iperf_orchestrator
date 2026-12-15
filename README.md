@@ -705,7 +705,12 @@ column (`test_start`, `filename`) got a stray `\r`; `make-pivot`,
   directions were measured) is named, with the advice to run that pair alone
   in `sequential-pair`. A spread under 15% of the median suggests raising the
   load, but only when at least two directions were measured and none failed:
-  a run with a failed direction is never called clean.
+  a run with a failed direction is never called clean. A host whose CPU
+  peaked at 85% or more is named as possibly CPU-bound; so is a host whose
+  busiest single CPU was saturated (`peak_softirq_pct` at 85% or more, naming
+  the CPU, or `peak_idle_floor_pct` at 15% or less) while the host as a whole
+  looked idle. The per-core columns come from `mpstat`; a host sampled from
+  `/proc/stat` is judged on `peak_total_pct` alone.
 
 <!-- docs:end -->
 ---
@@ -1101,7 +1106,7 @@ The bash script runs locally only; on remote hosts the only assumption is iperf2
 ### What CPU sampling reveals
 The most common surprise on first runs: the heatmap shows a host with low throughput, you assume the network is bad, then `cpu_summary.csv` shows that host pegged at 100% CPU during the test. The throughput number was measuring the CPU, not the fabric. The peak %CPU annotation on the bar chart exists to surface this immediately rather than letting you misread the heatmap.
 
-A second common surprise: `peak_total_pct` is 30% but `peak_softirq_pct` is 100% on core 0. The box-wide CPU looks fine, but RSS is hashing every flow to the same core. This is invisible without per-core data, which is why `mpstat -P ALL` is preferred over the `/proc/stat` fallback.
+A second common surprise: `peak_total_pct` is 30% but `peak_softirq_pct` is 100% on core 0. The box-wide CPU looks fine, but RSS is hashing every flow to the same core. This is invisible without per-core data, which is why `mpstat -P ALL` is preferred over the `/proc/stat` fallback; with it, `results-summary`'s "What next" names such a host and its CPU.
 
 <!-- docs:end -->
 ---

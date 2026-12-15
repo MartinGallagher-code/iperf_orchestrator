@@ -4955,17 +4955,35 @@ elif n >= 2 and not errors and p50 > 0 and (pct(95) - mbps[0]) < 0.15 * p50:
 # Peak-CPU join: a host pinned near 100% during the test is measuring its
 # own CPU, not the network. cpu_summary.csv is written by parse-cpu; when
 # it is absent (parse-cpu skipped) this section just stays quiet.
+# A host whose busiest single CPU was saturated (softirq at 85% or more,
+# or never more than 15% idle) can cap its numbers while the host as a
+# whole looks idle: on 16 CPUs one full CPU is a sixteenth of the total.
+# Those columns come from mpstat only; a /proc/stat host has them blank,
+# and is judged on peak_total_pct alone.
+def _pct(row, key):
+    try:
+        return float(row.get(key) or "")
+    except ValueError:
+        return None
+
 hot = []
+core_hot = []    # (busiest CPU %, host, softirq %, softirq CPU, idle floor %, peak %)
 if cpu_csv and os.path.exists(cpu_csv):
     try:
         with open(cpu_csv) as f:
             for row in csv.DictReader(f):
-                try:
-                    peak = float(row.get("peak_total_pct") or "")
-                except ValueError:
+                peak = _pct(row, "peak_total_pct")
+                if peak is None:
                     continue
                 if peak >= 85.0:
                     hot.append((peak, row.get("host", "?")))
+                    continue
+                soft = _pct(row, "peak_softirq_pct")
+                floor = _pct(row, "peak_idle_floor_pct")
+                if (soft is not None and soft >= 85.0) or (floor is not None and floor <= 15.0):
+                    busiest = max(soft or 0.0, 100.0 - floor if floor is not None else 0.0)
+                    core_hot.append((busiest, row.get("host", "?"), soft,
+                                     (row.get("peak_softirq_cpu") or "").strip(), floor, peak))
     except OSError:
         pass
 if hot:
@@ -4977,6 +4995,21 @@ if hot:
         f"may be CPU-bound, not network-bound. Check cpu_summary.csv for "
         f"per-core softirq peaks (single-core saturation from unspread NIC "
         f"IRQs is the usual culprit).")
+if core_hot:
+    core_hot.sort(key=lambda x: x[0], reverse=True)
+    _, host, soft, cpu, floor, peak = core_hot[0]
+    if soft is not None and soft >= 85.0:
+        one = f"CPU {cpu}" if cpu else "one CPU"
+        what = f"{one} of {host} reached {soft:.0f}% softirq"
+    else:
+        what = f"one CPU of {host} was never more than {floor:.0f}% idle"
+    more = (f" (and {len(core_hot) - 1} more host(s) with one CPU over 85%)"
+            if len(core_hot) > 1 else "")
+    hints.append(
+        f"{what} while the host as a whole peaked at {peak:.0f}%{more} -- its "
+        f"numbers may be capped by that one CPU, not the network. NIC "
+        f"interrupts that all land on one core (RSS or IRQ affinity) are the "
+        f"usual cause; cpu_summary.csv has the per-core peaks.")
 
 if hints:
     print()
