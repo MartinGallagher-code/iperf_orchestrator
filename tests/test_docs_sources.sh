@@ -187,6 +187,40 @@ test_docs_version_tracks_the_package_version() {
     }
 }
 
+# ---- README against the script ---------------------------------------------
+
+test_readme_heatmap_thresholds_match_the_script() {
+    # IO-057: README's "Heatmap auto-degradation" table and its limitations
+    # entry must name the host counts make-heatmap uses: the cells lose
+    # their numbers above annotate_cells' bound, and the axis labels go
+    # from 10 pt to 8 pt above heat_fontsize's first bound, to 6 pt above
+    # its second.
+    local annot font_lo font_hi table
+    annot=$(sed -n 's/^annotate_cells *= n <= \([0-9][0-9]*\)$/\1/p' "$ORCH")
+    read -r font_lo font_hi < <(sed -n \
+        's/^heat_fontsize *= 10 if n <= \([0-9][0-9]*\) else (8 if n <= \([0-9][0-9]*\) else 6)$/\1 \2/p' "$ORCH")
+    [ -n "$annot" ] && [ -n "${font_lo:-}" ] && [ -n "${font_hi:-}" ] || {
+        echo "could not read annotate_cells / heat_fontsize from the script" >&2; return 1; }
+    table=$(awk '/^### Heatmap auto-degradation/ {p = 1} p && /^\| / {print} /^At N=100/ {p = 0}' "$README")
+    local want bad=()
+    for want in \
+        "^\| ≤ $annot \| yes \|" \
+        "^\| $((annot + 1))–[0-9]+ \| no \|" \
+        "^\| ≤ $font_lo \| [a-z]+ \| [^|]*10 pt" \
+        "^\| $((font_lo + 1))–[0-9]+ \| [a-z]+ \| [^|]*8 pt" \
+        "^\| [0-9]+–$font_hi \| [a-z]+ \| [^|]*8 pt" \
+        "^\| > $font_hi \| [a-z]+ \| [^|]*6 pt"; do
+        grep -qE "$want" <<< "$table" || bad+=("$want")
+    done
+    grep -qF "Heatmap above $annot hosts loses the numbers in its cells" "$README" \
+        || bad+=("limitations: Heatmap above $annot hosts loses the numbers in its cells")
+    if [ "${#bad[@]}" -ne 0 ]; then
+        echo "README's heatmap thresholds disagree with the script; no line matches:" >&2
+        printf '    %s\n' "${bad[@]}" >&2
+        return 1
+    fi
+}
+
 run_test test_every_readme_section_has_a_docs_marker
 run_test test_every_marker_is_included_by_a_docs_page
 run_test test_every_included_marker_exists_in_the_readme
@@ -195,5 +229,6 @@ run_test test_every_include_target_exists
 run_test test_every_docs_page_is_in_the_toctree
 run_test test_readthedocs_config_points_at_the_sphinx_conf
 run_test test_docs_version_tracks_the_package_version
+run_test test_readme_heatmap_thresholds_match_the_script
 
 report_tests

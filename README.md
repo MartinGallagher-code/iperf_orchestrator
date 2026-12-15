@@ -573,10 +573,10 @@ Cell annotations, axis labels, and figure size adapt to N:
 
 | N | Cell labels | Axis labels | Bar value labels | Figure size |
 |---|---|---|---|---|
-| ≤ 30 | yes | every host | yes | scales linearly |
-| 31–50 | no | every host | yes | scales linearly |
-| 51–60 | no | every host (smaller font) | no | capped |
-| > 60 | no | every Nth (~30 shown total) | no | capped at 36×32 inches |
+| ≤ 30 | yes | every host, 10 pt | yes | scales linearly |
+| 31–50 | no | every host, smaller font (8 pt) | yes | scales linearly |
+| 51–60 | no | every host, 8 pt | no | capped |
+| > 60 | no | every Nth (~30 shown total), 6 pt | no | capped at 36×32 inches |
 
 At N=100 the heatmap renders as a ~280KB PNG in a few seconds, with slow hosts visible as red rows and columns.
 
@@ -1128,7 +1128,7 @@ A second common surprise: `peak_total_pct` is 30% but `peak_softirq_pct` is 100%
 
 - **No automatic retry on transient SSH failures.** If `start-servers` fails on one host, the orchestrator reports it and moves on (`all` aborts unless `--keep-going` is passed). Re-run the subcommand to pick up stragglers.
 - **`sequential-pair` at N=100 takes ~38.5 hours.** The cleanest mode is also the slowest: it runs all `N(N-1)` directed tests one at a time. If you want sequential-pair-quality numbers in less time, the right approach is round-robin tournament scheduling (pack the `N(N-1)` directed edges into ~N-1 rounds where every host sends at most one flow and receives at most one per round). Not implemented; would be moderate complexity.
-- **Heatmap above ~60 hosts loses cell labels.** This is by design — they're unreadable at that density — but it means you have to read the colormap or the CSV for exact values.
+- **Heatmap above 30 hosts loses the numbers in its cells.** This is by design — they're unreadable at that density — but it means you have to read the colormap or the CSV for exact values.
 - **Asymmetric NIC speeds aren't auto-handled.** If half your fleet is 1G and half is 10G, the heatmap colormap is dominated by the 10G hosts and the 1G hosts all look very red. Acceptable for our use case ("uniform fleet"); for a heterogeneous fleet you'd want per-pair expected-bandwidth normalization.
 - **No UDP testing.** Fabric stress testing usually wants TCP because that's what real workloads do; if you specifically need UDP loss/jitter measurements, the iperf invocation in the generated run script needs `-u` and the parser needs to read different CSV columns.
 
