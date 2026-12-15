@@ -83,6 +83,26 @@ test_env_var_beats_plan_value() {
     assert_contains "$RUN_OUT" "IPERF_PORT=2222" "env var should beat the plan" || return 1
 }
 
+# An empty variable is unset for a setting whose empty value means "the
+# default": the plan's value applies (IO-027). 2.13.2 took the built-in
+# default instead: 10, the local user and /tmp/iperf_orchestrator.
+test_empty_env_var_leaves_the_plan_value() {
+    printf '# duration=20 remote_dir=/x/y ssh_user=ops bandwidth=1g\nh1\nh2\n' > iperf_plan.conf
+    RUN_OUT="$(env -u IPERF_SERVERS IPERF_DURATION= REMOTE_DIR= SSH_USER= bash "$ORCH" -q help-advanced 2>&1)"
+    assert_contains "$RUN_OUT" "    IPERF_DURATION=20" || return 1
+    assert_contains "$RUN_OUT" "    REMOTE_DIR=/x/y" || return 1
+    assert_contains "$RUN_OUT" "    SSH_USER=ops" || return 1
+    assert_contains "$RUN_OUT" "    IPERF_BANDWIDTH=1g" || return 1
+}
+
+# ... but an empty iperf value or bind still clears the plan's value.
+test_empty_iperf_value_still_clears_the_plan_value() {
+    printf '# bandwidth=1g bind=eth1\nh1\nh2\n' > iperf_plan.conf
+    RUN_OUT="$(env -u IPERF_SERVERS IPERF_BANDWIDTH= IPERF_BIND= bash "$ORCH" -q help-advanced 2>&1)"
+    assert_contains "$RUN_OUT" "    IPERF_BANDWIDTH=   # iperf2 -b" || return 1
+    assert_contains "$RUN_OUT" "    IPERF_BIND=             # iperf2 -B" || return 1
+}
+
 test_plan_doubles_as_server_list() {
     write_server_list h1 h2 >/dev/null
     run_orch gen
@@ -434,6 +454,8 @@ run_test test_gen_rejects_unknown_argument
 run_test test_plan_settings_become_defaults
 run_test test_cli_flag_beats_plan_value
 run_test test_env_var_beats_plan_value
+run_test test_empty_env_var_leaves_the_plan_value
+run_test test_empty_iperf_value_still_clears_the_plan_value
 run_test test_plan_doubles_as_server_list
 run_test test_regenerating_preserves_unoverridden_settings
 run_test test_explicit_missing_plan_dies_for_non_gen_commands

@@ -242,7 +242,14 @@ line was read, unknown keys were passed over in silence and the first of
 two values was used. Edit either by hand and just re-run. Precedence
 is `CLI flag > env var > plan file > built-in default`, so a one-off
 `--duration 60` still wins without touching the plan, and re-running `gen`
-preserves any setting you don't override.
+preserves any setting you don't override. An environment variable that is set
+but empty counts as unset, so the plan's value applies (`IPERF_DURATION=$DUR`
+with `$DUR` unset runs the plan's duration, and an empty `SSH_USER` or
+`REMOTE_DIR` keeps the plan's user and directory); up to 2.13.2 it dropped the
+plan's value for the built-in default. The iperf values and the binds
+(`IPERF_BANDWIDTH`, `IPERF_LENGTH`, `IPERF_WINDOW`, `IPERF_MSS`, `IPERF_BIND`,
+`IPERF_SERVER_BIND`) are the exception: there an empty variable clears the
+plan's value for that command.
 
 Re-running `gen` on a plan that holds its own hosts (no `--servers`) changes
 only its settings lines: the new ones go where the first one was, and every

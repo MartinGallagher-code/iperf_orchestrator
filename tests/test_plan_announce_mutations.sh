@@ -38,6 +38,9 @@ MUTATIONS=$(cat <<'TABLE'
 ### test_a_flag_is_not_attributed_to_the_plan
 ---     [ -n "${!g+x}" ] && [ "${!1-}" = "${!g}" ]
 +++     [ -n "${!g+x}" ]
+### test_empty_variables_leave_the_plan_named
+---         *)  set="${!var:-}" ;;
++++         *)  set="${!var+x}" ;;
 TABLE
 )
 export MUTATIONS

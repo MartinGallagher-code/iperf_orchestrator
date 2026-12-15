@@ -102,12 +102,22 @@ elif [ -f "$PLAN_FILE_DEFAULT" ]; then
 fi
 unset _plan_peek
 
-# Apply one plan setting to a config env var, but only when that var is
-# unset: an exported env var -- even an empty one -- is an explicit user
-# choice and wins over the plan.
+# Apply one plan setting to a config env var, but only when the user has
+# not set that var: an exported env var is an explicit user choice and wins
+# over the plan. An empty one counts as unset (shared_tools IO-027): for
+# these settings empty means "the default", which is the plan's value when
+# there is one, so IPERF_DURATION= or SSH_USER= no longer drops the plan's
+# value for the built-in default. The iperf values and the binds are the
+# exception: they have no default but nothing, and an empty variable is
+# the way to clear the plan's value for one command.
 _plan_default() {
-    local var="$1" val="$2"
-    if [ -z "${!var+x}" ]; then
+    local var="$1" val="$2" set
+    case "$var" in
+        IPERF_BANDWIDTH|IPERF_LENGTH|IPERF_WINDOW|IPERF_MSS|IPERF_BIND|IPERF_SERVER_BIND)
+            set="${!var+x}" ;;
+        *)  set="${!var:-}" ;;
+    esac
+    if [ -z "$set" ]; then
         printf -v "$var" '%s' "$val"
         # Remember what the plan gave, so a destructive command can say
         # which of its settings came from the plan (shared_tools IO-005).
