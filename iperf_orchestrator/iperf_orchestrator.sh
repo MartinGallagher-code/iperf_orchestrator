@@ -1566,9 +1566,10 @@ _fleet_failed() {
 }
 
 # The steps that failed on the way through a command that runs several
-# (all and run since IO-045): each as "step" or "step (host, host)". Such
-# a command goes on past a failed step where it can, prints what it has,
-# and then names them all in its last line and exits 1.
+# (all and run since IO-045, process and summarize since IO-077): each as
+# "step" or "step (host, host)". Such a command goes on past a failed step
+# where it can, prints what it has, and then names them all in its last
+# line and exits 1.
 _STEP_FAILURES=()
 _ROUND_FAILED=()    # hosts whose part of the test round failed (run-tests)
 
@@ -6585,21 +6586,25 @@ PYEOF
 #------------------------------------------------------------------------------
 # process: pull results from the fleet and render the analysis artifacts.
 #   collect-results -> parse-csv -> parse-cpu -> make-pivot -> make-heatmap
+# Every step runs whatever an earlier one did, so that as much as possible
+# is written; process then exits 1 if any failed, naming each in its last
+# line (IO-077). A step that cannot go on at all (make-pivot with no CSV)
+# still stops it there.
 cmd_process() {
-    local rc=0
-    cmd_collect_results
-    cmd_parse_csv
-    cmd_parse_cpu
-    cmd_make_pivot
-    # Its status is process's own (IO-060): the `if` below used to end the
-    # function with 0 when no overlay was asked for, hiding a failure.
-    cmd_make_heatmap || rc=$?
+    local n0=${#_STEP_FAILURES[@]}
+    cmd_collect_results || _step_failed collect-results ${PARALLEL_FAILED[@]+"${PARALLEL_FAILED[@]}"}
+    cmd_parse_csv       || _step_failed parse-csv
+    cmd_parse_cpu       || _step_failed parse-cpu
+    cmd_make_pivot      || _step_failed make-pivot
+    # make-heatmap's failure (a missing numpy or matplotlib, IO-060) is
+    # process's too.
+    cmd_make_heatmap    || _step_failed make-heatmap
     # Opt-in: only when --overlay (or one of the --overlay-* flags, or
     # $IPERF_OVERLAY) asked for it. `export-overlay` writes it on demand.
     if [ "$IPERF_OVERLAY" = "1" ]; then
-        cmd_export_overlay || rc=$?
+        cmd_export_overlay || _step_failed export-overlay
     fi
-    return "$rc"
+    _steps_failed_since "$n0" process
 }
 
 #------------------------------------------------------------------------------
@@ -6678,7 +6683,7 @@ cmd_all() {
         # No test ran, so there is nothing to collect or analyse (IO-036).
         log "--dry-run: no test ran, so the analysis (collect-results, parse-csv, parse-cpu, make-pivot, make-heatmap) is skipped"
     else
-        cmd_process || _step_failed process   # collect + parse-csv + parse-cpu + make-pivot + make-heatmap
+        cmd_process          # collect + parse-csv + parse-cpu + make-pivot + make-heatmap
     fi
     cmd_stop_servers;        _all_gate stop-servers
     trap - EXIT
@@ -6999,6 +7004,9 @@ cmd_start() {
 # means": collect + parse + pivot + heatmap, then the pivot itself, the
 # throughput summary, and what to do next.
 cmd_summarize() {
+    # process's steps and results-summary: every one runs, and summarize
+    # exits 1 if any failed, naming each in its last line (IO-077).
+    local n0=${#_STEP_FAILURES[@]}
     cmd_process
     local pivot="$RESULTS_DIR/iperf_pivot.txt"
     if [ -f "$pivot" ]; then
@@ -7006,7 +7014,8 @@ cmd_summarize() {
         cat "$pivot"
         echo
     fi
-    cmd_results_summary
+    cmd_results_summary || _step_failed results-summary
+    _steps_failed_since "$n0" summarize
 }
 
 #------------------------------------------------------------------------------

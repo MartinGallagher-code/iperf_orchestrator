@@ -59,6 +59,15 @@ MUTATIONS=$(cat <<'TABLE'
 ### test_every_step_exits_zero_when_every_host_succeeds
 ---     [ "${#PARALLEL_FAILED[@]}" -eq 0 ] && return 0
 +++     false && return 0
+### test_process_and_summarize_exit_1_when_make_heatmap_fails
+---     cmd_make_heatmap    || _step_failed make-heatmap
++++     cmd_make_heatmap
+### test_process_exits_1_when_collect_fails_on_a_host
+---     cmd_collect_results || _step_failed collect-results ${PARALLEL_FAILED[@]+"${PARALLEL_FAILED[@]}"}
++++     cmd_collect_results
+### test_process_exits_0_when_every_step_succeeds
+---     [ -n "$list" ] || return 0
++++     [ -n "$list" ] || return 1
 TABLE
 )
 export MUTATIONS
@@ -120,6 +129,13 @@ run_test test_every_exit_test_has_a_mutation
 n=0
 while IFS= read -r t; do
     skip=0
+    case "$t" in
+        test_process_exits_0_when_every_step_succeeds)
+            # That test skips (passes) without numpy and matplotlib (the
+            # Python 3.6 job), so its mutant would survive for the wrong
+            # reason.
+            python3 -c 'import numpy, matplotlib' 2>/dev/null || skip=1 ;;
+    esac
     if [ "$skip" = 0 ]; then
         eval "mutation_${n}_${t#test_}() { mutant_fails $n; }"
         run_test "mutation_${n}_${t#test_}"
