@@ -560,6 +560,20 @@ timed-out test can be placed in time. 2.13.2 and earlier left them empty on a
 `NO_HEADER` and `READ_ERROR` rows, whose log has no header to read, leave them
 empty.
 
+With a server list or plan in force, `parse-csv` keeps only the rows whose
+two hosts are both in it, so a host commented out of the list drops out of the
+analysis without a re-run. It says on stderr how many rows it left out, for
+which hosts and which list (`Left out 14 row(s) for host(s) not in the plan
+(./iperf_plan.conf): node05`), and its `Wrote` line counts every log it read
+and the rows left out. `NO_HEADER` and `READ_ERROR` rows name no host, so the
+list cannot rule them out: they are kept, and `results-summary` counts them
+as failures; `make-pivot` and `make-heatmap` leave them out, as they have no
+cell. When the list leaves no row at all, `parse-csv` says so, writes nothing
+and exits 1. 2.13.2 and earlier dropped `NO_HEADER` and `READ_ERROR` rows
+under a list, blamed `servers.txt` whichever list was in force, counted only
+the logs that still had a row, and said "No log files found" when the list
+left nothing.
+
 ### `cpu_summary.csv` (one row per host)
 
 | Column | Meaning |
@@ -577,7 +591,9 @@ empty.
 | filename | the CPU log the row was parsed from |
 
 A CPU log that cannot be parsed still gets a row, with `source` set to
-`PARSE_ERROR` and the other measurements blank.
+`PARSE_ERROR` and the other measurements blank. With a server list or plan in
+force, `parse-cpu` keeps only the hosts in it, and names the ones it left out
+and the list, as `parse-csv` does.
 
 Both files end each line with a line feed alone. 2.13.2 and earlier ended
 them with a carriage return and a line feed, so a script reading the last

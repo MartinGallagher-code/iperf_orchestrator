@@ -299,10 +299,67 @@ EOF
     local n_b
     n_b=$(awk -F, 'NR>1 && ($2=="b" || $3=="b")' "$rd/iperf_results.csv" | wc -l)
     [ "$n_b" -gt 0 ] || { echo "expected rows for active host b" >&2; return 1; }
+    # IO-048: it says which hosts it left out, and from which list, and
+    # the Wrote line counts every log it read.
+    assert_contains "$RUN_OUT" "Left out 2 row(s) for host(s) not in the server list ($IPERF_SERVERS): c" \
+        "the message names the host and the list" || return 1
+    assert_contains "$RUN_OUT" "Wrote 2 rows (2 OK, 2 left out) from 2 log files" "the Wrote line" || return 1
+}
+
+# IO-048: a log emptied by a full disk (NO_HEADER) names no host, so the
+# server list cannot rule it out. 2.13.2 dropped its row and blamed the list
+# ("Filtered 1 row(s) for hosts not in current servers.txt"), and counted
+# only the logs that still had a row.
+test_parse_csv_keeps_a_no_header_row_under_a_server_list() {
+    local rd; rd=$(prep_results_dir)
+    cat > "$rd/iperf_test_a_to_b_${IPERF_RUN_ID}.log" <<'EOF'
+# pair_a=a pair_b=b conn_ip=b duration=10 port=5001 parallel=1 full_duplex=0 test_start=1700000000
+20260101120000.000,10.0.0.1,54321,10.0.0.2,5001,3,0.0-10.0,1250000000,1000000000
+EOF
+    : > "$rd/iperf_test_b_to_a_${IPERF_RUN_ID}.log"
+    write_server_list a b >/dev/null
+    run_orch parse-csv
+    assert_status 0 "$RUN_RC" "parse-csv: $RUN_OUT" || return 1
+    local csv="$rd/iperf_results.csv"
+    assert_eq "2" "$(csv_row_count "$csv")" "the OK row and the NO_HEADER row" || return 1
+    grep -q ",NO_HEADER," "$csv" || { echo "no NO_HEADER row:" >&2; cat "$csv" >&2; return 1; }
+    assert_not_contains "$RUN_OUT" "not in current servers.txt" "nothing was left out" || return 1
+    assert_not_contains "$RUN_OUT" "Left out" "nothing was left out" || return 1
+    assert_contains "$RUN_OUT" "Wrote 2 rows (1 OK) from 2 log files" "every log is counted" || return 1
+}
+
+# IO-048: a list that names none of the run's hosts leaves no rows, and
+# parse-csv says that, not "No log files found".
+test_parse_csv_says_when_the_list_leaves_no_rows() {
+    local rd; rd=$(prep_results_dir)
+    write_ok_log "$rd/iperf_test_a_to_b_${IPERF_RUN_ID}.log" a b 1000000000 900000000
+    write_server_list x y >/dev/null
+    run_orch parse-csv
+    assert_ne 0 "$RUN_RC" "nothing to write is still a failure" || return 1
+    assert_contains "$RUN_OUT" "The server list ($IPERF_SERVERS) left no rows" "says the list left nothing" || return 1
+    assert_contains "$RUN_OUT" "not in the server list ($IPERF_SERVERS): a, b" "and which hosts" || return 1
+    assert_not_contains "$RUN_OUT" "No log files found" "the logs are there" || return 1
+}
+
+# IO-048: when the plan carries the host list, the message names the plan,
+# not servers.txt.
+test_parse_csv_names_the_plan_when_it_carries_the_hosts() {
+    local rd; rd=$(prep_results_dir)
+    write_ok_log "$rd/iperf_test_a_to_b_${IPERF_RUN_ID}.log" a b 1000000000 900000000
+    write_ok_log "$rd/iperf_test_a_to_c_${IPERF_RUN_ID}.log" a c 800000000 700000000
+    printf '# iperf-orchestrator plan\na\nb\n' > iperf_plan.conf
+    unset IPERF_SERVERS
+    run_orch parse-csv
+    assert_status 0 "$RUN_RC" "parse-csv: $RUN_OUT" || return 1
+    assert_contains "$RUN_OUT" "Left out 2 row(s) for host(s) not in the plan (./iperf_plan.conf): c" \
+        "the message names the plan" || return 1
 }
 
 run_test test_parse_csv_writes_results_csv_in_run_dir
 run_test test_parse_csv_filters_by_active_server_list
+run_test test_parse_csv_keeps_a_no_header_row_under_a_server_list
+run_test test_parse_csv_says_when_the_list_leaves_no_rows
+run_test test_parse_csv_names_the_plan_when_it_carries_the_hosts
 run_test test_parse_csv_includes_required_columns
 
 test_parse_csv_includes_bind_columns() {

@@ -109,6 +109,26 @@ EOF
     fi
 }
 
+# IO-048: a NO_HEADER (or READ_ERROR) row names no source or target. It has
+# no cell; 2.13.2 drew it as a host with an empty name, a blank row and a
+# blank column of dashes.
+test_pivot_leaves_out_a_row_that_names_no_host() {
+    prep_results_dir \
+        "$(csv_row a b 100)" \
+        "$(csv_row b a 200)" \
+        ",,,NO_HEADER,TCP,,,,,,,,,,iperf_test_a_to_b_f2_${IPERF_RUN_ID}.log,Log file is missing the # pair_a=... header"
+    run_orch make-pivot
+    assert_status 0 "$RUN_RC" "make-pivot: $RUN_OUT" || return 1
+    local pivot="$RESULTS_BASE/$IPERF_RUN_ID/iperf_pivot.txt"
+    # Only the column header line may start with a blank host name.
+    local n_blank
+    n_blank=$(grep -cE '^ +\|' "$pivot")
+    assert_eq "1" "$n_blank" "no row for a blank-named host" || { cat "$pivot" >&2; return 1; }
+    local header
+    header=$(grep -E '^ +\|' "$pivot")
+    assert_eq "a b" "$(echo "${header#*|}" | xargs)" "the columns are a and b only" || return 1
+}
+
 # ---- Sorting --------------------------------------------------------------
 
 test_pivot_per_host_incoming_sorted_descending() {
@@ -234,6 +254,7 @@ run_test test_pivot_column_width_scales_to_longest_hostname
 run_test test_pivot_long_hostname_widens_columns
 run_test test_pivot_diagonal_renders_as_dash
 run_test test_pivot_missing_data_renders_as_dash
+run_test test_pivot_leaves_out_a_row_that_names_no_host
 run_test test_pivot_per_host_incoming_sorted_descending
 run_test test_pivot_bar_chart_max_is_40_chars
 run_test test_pivot_bar_scales_proportionally

@@ -3148,6 +3148,17 @@ cmd_cleanup() {
 }
 
 #------------------------------------------------------------------------------
+# _host_list_label: the host list parse-csv and parse-cpu keep rows for, as
+# their messages name it (IO-048): "the plan (./iperf_plan.conf)" when the
+# plan carries it, else "the server list (<file>)".
+_host_list_label() {
+    if [ -n "${_PLAN_GAVE_IPERF_SERVERS+x}" ] && [ "$SERVER_LIST_FILE" = "$_PLAN_GAVE_IPERF_SERVERS" ]; then
+        printf 'the plan (%s)' "$(_plan_name)"
+    else
+        printf 'the server list (%s)' "$(_cmt "$SERVER_LIST_FILE")"
+    fi
+}
+
 cmd_parse_csv() {
     _resolve_existing_run
     local csv="$RESULTS_DIR/iperf_results.csv"
@@ -3157,18 +3168,21 @@ cmd_parse_csv() {
     # If a server list is reachable, build a filter: only keep rows
     # whose pair_a/pair_b are both in the active list. Lets users
     # comment hosts out of servers.txt to drop them from the analysis
-    # without re-running the test.
-    local active_list=""
+    # without re-running the test. The label names the list in the
+    # message about what it left out (IO-048).
+    local active_list="" list_label=""
     if [ -n "$SERVER_LIST_FILE" ] && [ -f "$SERVER_LIST_FILE" ]; then
         active_list=$(read_servers | tr '\n' ',')
+        list_label=$(_host_list_label)
     fi
 
-    "$PYTHON_BIN" - "$RESULTS_DIR" "$csv" "$active_list" <<'PYEOF'
+    "$PYTHON_BIN" - "$RESULTS_DIR" "$csv" "$active_list" "$list_label" <<'PYEOF'
 import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]  # PY_NO_CWD (IO-010)
 import os, sys, csv, glob
 
 results_dir, out_csv = sys.argv[1], sys.argv[2]
 active = set(h for h in (sys.argv[3] if len(sys.argv) > 3 else "").split(",") if h)
+list_label = (sys.argv[4] if len(sys.argv) > 4 else "") or "the server list"
 
 # Each iperf2 --full-duplex log has the structure:
 #
@@ -3240,7 +3254,8 @@ def make_blank_row(pair_a, pair_b, src, dst, base, status, error="", header=None
     }
 
 rows = []
-for path in sorted(glob.glob(os.path.join(results_dir, "iperf_test_*.log"))):
+logs = sorted(glob.glob(os.path.join(results_dir, "iperf_test_*.log")))
+for path in logs:
     base = os.path.basename(path)
 
     try:
@@ -3489,16 +3504,32 @@ for path in sorted(glob.glob(os.path.join(results_dir, "iperf_test_*.log"))):
 # Filter against the current server list, if one was supplied. Drops
 # rows whose pair_a or pair_b is not in the active set, so commented
 # hosts in servers.txt disappear from the analysis automatically.
+# NO_HEADER and READ_ERROR rows name no host, so the list cannot rule
+# them out: they stay, and count as failures (IO-048).
+left_out = 0
 if active:
-    before = len(rows)
-    rows = [r for r in rows if r["pair_a"] in active and r["pair_b"] in active]
-    dropped = before - len(rows)
-    if dropped:
-        print(f"Filtered {dropped} row(s) for hosts not in current servers.txt",
+    def _listed(r):
+        return (r["status"] in ("NO_HEADER", "READ_ERROR")
+                or (r["pair_a"] in active and r["pair_b"] in active))
+    dropped = [r for r in rows if not _listed(r)]
+    rows = [r for r in rows if _listed(r)]
+    left_out = len(dropped)
+    if left_out:
+        hosts = sorted(set(h for r in dropped for h in (r["pair_a"], r["pair_b"])
+                           if h not in active))
+        shown = ", ".join(hosts[:10])
+        if len(hosts) > 10:
+            shown += f" and {len(hosts) - 10} more"
+        print(f"Left out {left_out} row(s) for host(s) not in {list_label}: {shown}",
               file=sys.stderr)
 
 if not rows:
-    print("No log files found", file=sys.stderr)
+    if logs:
+        print(f"{list_label[:1].upper()}{list_label[1:]} left no rows: every row "
+              f"from the {len(logs)} log file(s) names a host not in it; nothing written",
+              file=sys.stderr)
+    else:
+        print("No log files found", file=sys.stderr)
     sys.exit(1)
 
 # test_start is appended last so no existing column position shifts. It
@@ -3521,7 +3552,8 @@ with open(out_csv, "w", newline="") as f:
     w.writerows(rows)
 
 ok = sum(1 for r in rows if r["status"] == "OK")
-print(f"Wrote {len(rows)} rows ({ok} OK) from {len(set(r['filename'] for r in rows))} log files to {out_csv}")
+also = f", {left_out} left out" if left_out else ""
+print(f"Wrote {len(rows)} rows ({ok} OK{also}) from {len(logs)} log files to {out_csv}")
 PYEOF
     local rc=$?
     [ "$rc" -eq 0 ] || return "$rc"
@@ -3557,17 +3589,19 @@ cmd_parse_cpu() {
         return 0
     fi
 
-    local active_list=""
+    local active_list="" list_label=""
     if [ -n "$SERVER_LIST_FILE" ] && [ -f "$SERVER_LIST_FILE" ]; then
         active_list=$(read_servers | tr '\n' ',')
+        list_label=$(_host_list_label)
     fi
 
-    "$PYTHON_BIN" - "$RESULTS_DIR" "$cpu_csv" "$active_list" <<'PYEOF'
+    "$PYTHON_BIN" - "$RESULTS_DIR" "$cpu_csv" "$active_list" "$list_label" <<'PYEOF'
 import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]  # PY_NO_CWD (IO-010)
 import os, sys, csv, glob, re
 
 results_dir, out_csv = sys.argv[1], sys.argv[2]
 active = set(h for h in (sys.argv[3] if len(sys.argv) > 3 else "").split(",") if h)
+list_label = (sys.argv[4] if len(sys.argv) > 4 else "") or "the server list"
 
 def parse_mpstat(path):
     """Parse `mpstat -P ALL 1 N` output. Returns dict of summary stats or
@@ -3805,13 +3839,17 @@ for path in sorted(glob.glob(os.path.join(results_dir, "cpu_*.log"))):
     summary["filename"] = base
     rows.append(summary)
 
-# Filter against the current server list, if one was supplied.
+# Filter against the current server list, if one was supplied. The
+# message names the hosts and the list, as parse-csv's does (IO-048).
 if active:
-    before = len(rows)
+    dropped = sorted(r["host"] for r in rows if r["host"] not in active)
     rows = [r for r in rows if r["host"] in active]
-    dropped = before - len(rows)
     if dropped:
-        print(f"Filtered {dropped} host(s) not in current servers.txt", file=sys.stderr)
+        shown = ", ".join(dropped[:10])
+        if len(dropped) > 10:
+            shown += f" and {len(dropped) - 10} more"
+        print(f"Left out {len(dropped)} host(s) not in {list_label}: {shown}",
+              file=sys.stderr)
 
 # Lines end in LF alone, like every other file the tool writes; csv's
 # default is CRLF (IO-059). Readers take either.
@@ -3978,6 +4016,10 @@ acc = defaultdict(lambda: defaultdict(list))   # (start_epoch|None, duration, mb
 with open(in_csv) as f:
     for row in csv.DictReader(f):
         s, t = row["source"], row["target"]
+        # A NO_HEADER or READ_ERROR row names no host (IO-048): it has no
+        # cell to go in, and would add a blank-named row and column.
+        if not s or not t:
+            continue
         sources.add(s); targets.add(t)
         attempts[s][t] += 1
         v = row.get("mbps") or ""
@@ -4225,6 +4267,9 @@ def _cell_value(samples):
 with open(in_csv) as f:
     for row in csv.DictReader(f):
         s, t = row["source"], row["target"]
+        # A row that names no host has no cell (IO-048).
+        if not s or not t:
+            continue
         sources.add(s); targets.add(t)
         v = row.get("mbps") or ""
         try:

@@ -247,7 +247,21 @@ test_parse_cpu_writes_lf_line_endings() {
     assert_eq "0" "$n_cr" "cpu_summary.csv should have no carriage returns" || return 1
 }
 
+# IO-048: the host list's message names the hosts it left out and the list,
+# as parse-csv's does, not "Filtered N host(s) not in current servers.txt".
+test_parse_cpu_names_the_hosts_the_list_left_out() {
+    local rd; rd=$(prep_results_dir)
+    write_mpstat_log "$rd/cpu_host-a_${IPERF_RUN_ID}.log" host-a
+    write_proc_stat_log "$rd/cpu_host-b_${IPERF_RUN_ID}.log" host-b
+    write_server_list host-a >/dev/null
+    run_orch parse-cpu
+    assert_status 0 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "Left out 1 host(s) not in the server list ($IPERF_SERVERS): host-b" || return 1
+    assert_eq "" "$(cpu_cell "$rd/cpu_summary.csv" host-b source)" "host-b is left out" || return 1
+}
+
 run_test test_parse_cpu_writes_lf_line_endings
+run_test test_parse_cpu_names_the_hosts_the_list_left_out
 run_test test_parse_cpu_prints_ranked_table
 run_test test_parse_cpu_prefers_host_header_over_filename
 run_test test_parse_cpu_falls_back_to_filename_without_header
