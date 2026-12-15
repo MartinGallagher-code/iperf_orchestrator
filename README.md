@@ -1131,7 +1131,10 @@ Hostnames are sanitized: `:`, `/`, `[`, `]`, whitespace are replaced with `_` so
 <!-- docs:completions -->
 ## Shell completions
 
-Tab-completion stubs for the subcommand and global flags live in `completions/`:
+Tab-completion stubs for the subcommand and global flags live in `completions/`.
+They complete both the installed `iperf-orchestrator` command and
+`iperf_orchestrator.sh` (up to 2.13.2 only the script's name, so Tab did
+nothing for the installed command):
 
 ```bash
 # bash
@@ -1142,6 +1145,18 @@ sudo cp completions/iperf_orchestrator.bash /etc/bash_completion.d/
 # zsh
 fpath+=("$PWD/completions")
 autoload -Uz compinit && compinit
+```
+
+`pip install` does not put these files on your machine: the wheel carries
+only the command. They are in the repository's `completions/` directory and
+in the source distribution on PyPI, which you can fetch for the version you
+have, then use as above from the directory it unpacks:
+
+```bash
+v=$(iperf-orchestrator --version | awk 'NR == 1 { print $2 }')
+python3 -m pip download --no-deps --no-binary :all: "iperf-orchestrator==$v"
+tar -xzf "iperf_orchestrator-$v.tar.gz" "iperf_orchestrator-$v/completions"
+cd "iperf_orchestrator-$v"
 ```
 
 <!-- docs:end -->

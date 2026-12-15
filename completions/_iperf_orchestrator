@@ -1,5 +1,6 @@
-#compdef iperf_orchestrator.sh
-# zsh completion for iperf_orchestrator.sh
+#compdef iperf_orchestrator.sh iperf-orchestrator
+# zsh completion for iperf_orchestrator.sh and the installed
+# iperf-orchestrator command
 #
 # Install: copy to a directory on $fpath (e.g. /usr/local/share/zsh/site-functions/_iperf_orchestrator)
 # then `compinit` (or restart your shell).
