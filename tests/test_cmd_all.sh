@@ -157,6 +157,29 @@ test_cmd_all_runs_full_pipeline() {
     [ -f "$rd/cpu_summary.csv" ]     || { echo "missing cpu_summary.csv"; return 1; }
     [ -f "$rd/iperf_pivot.txt" ]     || { echo "missing iperf_pivot.txt"; return 1; }
     [ -f "$rd/.run_mode" ]           || { echo "missing .run_mode marker"; return 1; }
+    # The banner names --keep-going, which was given (IO-032).
+    assert_contains "$RUN_OUT" "=== Running full pipeline (run-tests mode: parallel, --keep-going)" || return 1
+}
+
+# Without --keep-going the banner must not say it (IO-032): 2.13.2's
+# ${keep_going:+...} expanded for 0 as for 1, so every run's banner, and
+# the orchestrator.log that keeps it, claimed --keep-going. Every host is
+# unreachable so the run stops at the first failed step, after the banner,
+# and a python that passes doctor stands in for numpy and matplotlib.
+test_cmd_all_banner_names_keep_going_only_when_given() {
+    install_fake_ssh
+    write_server_list alpha bravo >/dev/null
+    printf 'alpha\nbravo\n' > "$FAKE_BIN/unreachable"
+    printf '#!/bin/sh\nexit 0\n' > "$FAKE_BIN/python-ok"
+    chmod +x "$FAKE_BIN/python-ok"
+    run_with_fakes --python "$FAKE_BIN/python-ok" --start-delay=0 --duration=1 all
+    assert_ne 0 "$RUN_RC" "all should stop at the unreachable hosts" || return 1
+    assert_contains "$RUN_OUT" "=== Running full pipeline (run-tests mode: parallel)  ===" || return 1
+    assert_not_contains "$RUN_OUT" "--keep-going)" "the banner must not claim --keep-going" || return 1
+    local log; log="$(run_dir)/logs/orchestrator.log"
+    assert_file_exists "$log" || return 1
+    assert_not_contains "$(grep 'Running full pipeline' "$log")" "--keep-going" \
+        "orchestrator.log must not claim --keep-going" || return 1
 }
 
 test_cmd_all_produces_results_csv_and_pivot() {
@@ -228,6 +251,7 @@ test_cmd_all_prints_pivot_table_at_end() {
 }
 
 run_test test_cmd_all_runs_full_pipeline
+run_test test_cmd_all_banner_names_keep_going_only_when_given
 run_test test_cmd_all_produces_results_csv_and_pivot
 run_test test_cmd_all_default_mode_is_parallel
 run_test test_cmd_all_accepts_alternate_mode

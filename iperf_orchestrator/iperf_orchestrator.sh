@@ -6212,7 +6212,11 @@ cmd_all() {
     _ensure_run_id
     _validate_server_list
 
-    log "=== Running full pipeline (run-tests mode: $mode${keep_going:+, --keep-going})  ==="
+    # keep_going is 0 or 1, never empty, so test it (IO-032): the banner
+    # and the run's orchestrator.log say --keep-going only when it was given.
+    local kg_note=""
+    [ "$keep_going" = "1" ] && kg_note=", --keep-going"
+    log "=== Running full pipeline (run-tests mode: $mode$kg_note)  ==="
     log "Run ID: $RUN_ID"
     log "Results dir: $RESULTS_DIR"
     log "At the end: delete REMOTE_DIR $(_cmt "$REMOTE_DIR") on every host$(_plan_origin) -- only the files this tool writes there, then the directory; anything else in it stops the delete."
