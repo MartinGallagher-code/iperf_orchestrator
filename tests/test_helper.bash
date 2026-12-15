@@ -259,7 +259,9 @@ SHIM
 #                         processes.
 #     sandbox_foreign_daemon HOST PORT puts a daemon the tool did not start
 #     (an operator's own) in the registry.
-#       ip, mpstat        canned output, instantly.
+#       ip, mpstat        canned output, instantly. ip gives eth0, bond0
+#                         and mlx5_0 addresses of their own (10.99.0.H,
+#                         10.98.0.H, 10.97.0.H; H from the host name).
 #     Every stand-in call is logged to $SANDBOX_LOG, one line each:
 #     <tool> TAB <host> TAB <args, %q-quoted>.
 #   * What is NOT confined: shell redirections and any other command a
@@ -598,10 +600,12 @@ SHIM
 _slog ip "$@"
 h=$(printf '%s' "$_host" | cksum | awk '{print ($1 % 250) + 1}')
 echo "1: lo    inet 127.0.0.1/8 scope host lo"
-n=2
+# Each interface an address of its own (IO-039): eth0 10.99.0.H, bond0
+# 10.98.0.H, mlx5_0 10.97.0.H.
+n=2 net=99
 for ifc in eth0 bond0 mlx5_0; do
-    echo "$n: $ifc    inet 10.99.0.$h/24 brd 10.0.0.255 scope global $ifc"
-    n=$((n + 1))
+    echo "$n: $ifc    inet 10.$net.0.$h/24 brd 10.0.0.255 scope global $ifc"
+    n=$((n + 1)); net=$((net - 1))
 done
 SHIM
 

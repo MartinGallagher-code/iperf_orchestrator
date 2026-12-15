@@ -261,6 +261,81 @@ test_server_bind_any_as_a_plan_key_and_a_variable() {
     orch stop-servers
 }
 
+# ---- --server-bind with a pattern of its own (shared_tools IO-039) ------------
+
+# client_argv HOST: what HOST's iperf clients ran, one line each.
+client_argv() { awk -F'\t' -v h="$1" '$1 == h {print $2}' "$SANDBOX_ROOT/iperf_clients.log"; }
+
+# Each client binds its source to its own --bind address and dials the
+# peer's --server-bind address, where the peer's daemon listens. 2.13.2
+# dialled the peer's --bind address, where no daemon listened, so every
+# test of the run was refused.
+test_clients_dial_the_server_bind_address() {
+    sandbox_two_hosts
+    orch --bind mlx5 --server-bind eth0 start-servers
+    assert_status 0 "$RUN_RC" "start-servers: $RUN_OUT" || return 1
+    orch check-servers
+    assert_contains "$(daemon_line h2)" "iperf -p 5001 -B $(sandbox_addr h2 eth0) -s" "h2's daemon listens on its eth0 address" || return 1
+    orch --bind mlx5 --server-bind eth0 --start-delay 0 run-tests parallel
+    assert_status 0 "$RUN_RC" "run-tests: $RUN_OUT" || return 1
+    local a b
+    for a in h1 h2; do
+        b=h2; [ "$a" = h2 ] && b=h1
+        grep -F "\"$(sandbox_addr "$b" eth0)\"" "$RESULTS_BASE/$IPERF_RUN_ID/scripts/run_${a}_$IPERF_RUN_ID.sh" | grep -q '^TARGET_CONN_IPS=' || {
+            echo "$a's run script should dial $b's eth0 address:" >&2
+            grep '^TARGET_CONN_IPS=' "$RESULTS_BASE/$IPERF_RUN_ID/scripts/run_${a}_$IPERF_RUN_ID.sh" >&2; return 1; }
+        assert_contains "$(client_argv "$a")" "-c $(sandbox_addr "$b" eth0) " "$a dials $b's eth0 address" || return 1
+        assert_contains "$(client_argv "$a")" "-B $(sandbox_addr "$a" mlx5_0) " "$a binds its own mlx5_0 address" || return 1
+    done
+    # The test log's header records the addresses used.
+    local hdr; hdr=$(head -n 1 "$REMOTE_DIR/iperf_test_h1_to_h2_$IPERF_RUN_ID.log")
+    assert_contains "$hdr" "conn_ip=$(sandbox_addr h2 eth0) " "conn_ip= is the address dialled" || return 1
+    assert_contains "$hdr" "bind_iface=mlx5_0 bind_ip=$(sandbox_addr h1 mlx5_0) " "the source binding" || return 1
+    # ... and so does the pivot's "Source bindings".
+    orch collect-results; orch parse-csv; orch make-pivot
+    assert_contains "$(cat "$RESULTS_BASE/$IPERF_RUN_ID/iperf_pivot.txt")" "iface=mlx5_0 ip=$(sandbox_addr h1 mlx5_0)" "Source bindings" || return 1
+    # Rolling dials the same addresses.
+    : > "$SANDBOX_ROOT/iperf_clients.log"
+    orch --bind mlx5 --server-bind eth0 --duration 1 --total-time 2 run-tests rolling
+    assert_status 0 "$RUN_RC" "rolling: $RUN_OUT" || return 1
+    assert_contains "$(client_argv h1)" "-c $(sandbox_addr h2 eth0) " "rolling: h1 dials h2's eth0 address" || return 1
+    assert_contains "$(client_argv h1)" "-B $(sandbox_addr h1 mlx5_0) " "rolling: h1 binds its own mlx5_0 address" || return 1
+    orch stop-servers
+}
+
+# Both patterns are checked on every host before any test: one that
+# matches nothing on a host stops the run there, naming the host.
+test_an_unmatched_server_bind_stops_the_run_before_any_test() {
+    sandbox_two_hosts
+    # h2 has no eth0.
+    mv "$SANDBOX_BIN/ip" "$SANDBOX_BIN/ip.all"
+    cat > "$SANDBOX_BIN/ip" <<'SHIM'
+#!/usr/bin/env bash
+if [ "${SANDBOX_HOST:-}" = h2 ]; then "$SANDBOX_BIN/ip.all" "$@" | grep -v ' eth0 '; else exec "$SANDBOX_BIN/ip.all" "$@"; fi
+SHIM
+    chmod +x "$SANDBOX_BIN/ip"
+    local cmd
+    # run --keep-going goes on past h2's failed start-servers to the run.
+    for cmd in "run-tests parallel" "run-tests rolling" "run --keep-going"; do
+        # shellcheck disable=SC2086
+        orch --bind mlx5 --server-bind eth0 --start-delay 0 --duration 1 --total-time 2 $cmd
+        assert_ne 0 "$RUN_RC" "$cmd: $RUN_OUT" || return 1
+        assert_contains "$RUN_OUT" "--server-bind 'eth0': no interface matched on host(s): h2." "$cmd" || return 1
+        assert_eq "" "$(cat "$SANDBOX_ROOT/iperf_clients.log")" "$cmd: no test should have run: $RUN_OUT" || return 1
+    done
+    # run stops sooner, at h2's start-servers.
+    orch --bind mlx5 --server-bind eth0 --start-delay 0 --duration 1 run
+    assert_ne 0 "$RUN_RC" "run: $RUN_OUT" || return 1
+    assert_contains "$RUN_OUT" "ERROR: h2: --server-bind: no interface matched 'eth0'" "run" || return 1
+    assert_eq "" "$(cat "$SANDBOX_ROOT/iperf_clients.log")" "run: no test should have run: $RUN_OUT" || return 1
+    # The clients' own --bind pattern is checked as well.
+    orch --bind eth0 --server-bind mlx5 --start-delay 0 run-tests parallel
+    assert_ne 0 "$RUN_RC" "$RUN_OUT" || return 1
+    assert_contains "$RUN_OUT" "--bind 'eth0': no interface matched on host(s): h2." || return 1
+    assert_eq "" "$(cat "$SANDBOX_ROOT/iperf_clients.log")" "no test should have run: $RUN_OUT" || return 1
+    orch stop-servers
+}
+
 # cleanup would leave a running daemon with no pid file, which stop-servers
 # could then never stop.
 test_cleanup_keeps_a_running_daemons_pid_file() {
@@ -396,6 +471,8 @@ OWN_TESTS=(
     test_a_missing_ip_is_named
     test_server_bind_any_starts_the_daemons_without_b
     test_server_bind_any_as_a_plan_key_and_a_variable
+    test_clients_dial_the_server_bind_address
+    test_an_unmatched_server_bind_stops_the_run_before_any_test
     test_cleanup_keeps_a_running_daemons_pid_file
     test_listening_is_checked_with_ss_on_real_sockets
     test_listening_is_checked_through_proc_without_ss

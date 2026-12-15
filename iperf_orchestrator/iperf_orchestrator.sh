@@ -1546,15 +1546,16 @@ _fleet_failed() {
 # daemon is bound to its data-plane IP via --server-bind. The fix is to
 # connect to each peer's data-plane IP directly. We discover them once,
 # up front, by SSHing to every host (via its login IP) and running the
-# same --bind substring against its `ip -o -4 addr show` output.
+# same substring against its `ip -o -4 addr show` output.
 #
-# Sets the global associative array PEER_BIND_IPS keyed by login-IP (as
-# in servers.txt) -> data-plane IPv4. Aborts up front if any host lacks
-# a matching interface so the operator can fix the pattern before we
-# launch a full mesh of broken tests.
+# _resolve_peer_bind_ips PATTERN [FLAG]: sets the global associative array
+# PEER_BIND_IPS keyed by login-IP (as in servers.txt) -> the IPv4 PATTERN
+# finds there. Aborts up front if any host lacks a matching interface so
+# the operator can fix the pattern before we launch a full mesh of broken
+# tests. FLAG (default --bind) is the flag its messages name.
 _resolve_peer_bind_ips() {
     declare -gA PEER_BIND_IPS=()
-    local pattern="$1"
+    local pattern="$1" flag="${2:---bind}"
     [ -z "$pattern" ] && return 0
 
     if [ -z "$SERVER_LIST_FILE" ] || [ ! -f "$SERVER_LIST_FILE" ]; then
@@ -1569,7 +1570,7 @@ _resolve_peer_bind_ips() {
     local n=${#hosts[@]}
     [ "$n" -eq 0 ] && return 0
 
-    log "Resolving peer data-plane IPs for --bind '$pattern' (parallel x$IPERF_SSH_JOBS)..."
+    log "Resolving peer data-plane IPs for $flag '$pattern' (parallel x$IPERF_SSH_JOBS)..."
 
     local tmpdir
     tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/iperf-orch-bind-XXXXXX") || die "mktemp failed"
@@ -1619,10 +1620,27 @@ _resolve_peer_bind_ips() {
 
     # Without 'ip' nothing can match: say so rather than blame the pattern.
     if [ "${#noip[@]}" -gt 0 ]; then
-        die "--bind '$pattern' needs the 'ip' command, which is not on host(s): ${noip[*]}"
+        die "$flag '$pattern' needs the 'ip' command, which is not on host(s): ${noip[*]}"
     fi
     if [ "${#missing[@]}" -gt 0 ]; then
-        die "--bind '$pattern': no interface matched on host(s): ${missing[*]}. Check that the pattern matches a line in 'ip -o -4 addr show' on each host."
+        die "$flag '$pattern': no interface matched on host(s): ${missing[*]}. Check that the pattern matches a line in 'ip -o -4 addr show' on each host."
+    fi
+}
+
+# _resolve_dial_ips: the up-front resolution before a run. PEER_BIND_IPS
+# gets the address each client dials on a peer, which is where the peer's
+# daemon listens (shared_tools IO-039): its --server-bind address when
+# that has a pattern of its own, else its --bind address (the daemons
+# follow --bind, or listen on every address with --server-bind any). The
+# clients bind their source with --bind on every host, so that pattern is
+# checked on every host too: either one matching nothing stops the run.
+_resolve_dial_ips() {
+    local sb; sb=$(_server_bind_pattern)
+    if [ -n "$sb" ] && [ "$sb" != "$IPERF_BIND" ]; then
+        _resolve_peer_bind_ips "$IPERF_BIND"
+        _resolve_peer_bind_ips "$sb" --server-bind
+    else
+        _resolve_peer_bind_ips "$IPERF_BIND"
     fi
 }
 
@@ -1851,7 +1869,11 @@ GLOBAL FLAGS (override env vars; both --flag value and --flag=value work):
                                syntax as --bind. Defaults to the value of
                                --bind so the daemon only accepts on the
                                data-plane NIC; give it a different PATTERN
-                               to put the daemons on another NIC.
+                               to put the daemons on another NIC: the
+                               clients then dial each peer's address for
+                               that PATTERN, where its daemon listens, and
+                               still bind their source with --bind. Both
+                               patterns are checked on every host first.
                                --server-bind any starts the daemons without
                                -B, listening on every address, while the
                                clients still bind as --bind says ('any' is
@@ -2597,11 +2619,11 @@ cmd_create_scripts() {
     done < <(read_servers)
     [ "${#hosts_arr[@]}" -gt 0 ] || die "No hosts in server list"
 
-    # Resolve each peer's data-plane IP when --bind is set, so the
-    # generated run scripts can `iperf -c <data_plane_ip>` instead of
-    # connecting to the SSH/login IP (which may route over the wrong
-    # NIC). No-op when --bind is unset.
-    _resolve_peer_bind_ips "$IPERF_BIND"
+    # Resolve each peer's data-plane IP when --bind (or --server-bind) is
+    # set, so the generated run scripts can `iperf -c <data_plane_ip>`
+    # instead of connecting to the SSH/login IP (which may route over the
+    # wrong NIC). No-op when neither is set.
+    _resolve_dial_ips
 
     build_host_idx
 
@@ -3085,7 +3107,7 @@ cmd_run_tests() {
         _validate_server_list
         # Rolling mode is self-starting (no create-scripts step), so it
         # needs its own peer-IP probe before _run_rolling spawns iperf.
-        _resolve_peer_bind_ips "$IPERF_BIND"
+        _resolve_dial_ips
     else
         cmd_create_scripts
         # A host without its script cannot run the round, so stop here

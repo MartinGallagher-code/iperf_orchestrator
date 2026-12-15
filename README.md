@@ -443,8 +443,9 @@ matches `eth10`. Check a pattern on a host with
 
 - **Before any test starts**, the orchestrator SSHes to every host (over its
   login address, `--ssh-jobs` at a time) and resolves the pattern to that
-  host's data-plane address. If any host has no matching interface, the run
-  stops there and names those hosts, before a mesh of broken tests is launched.
+  host's data-plane address, and `--server-bind`'s too when it has a pattern
+  of its own. If any host has no matching interface for either, the run stops
+  there and names those hosts, before a mesh of broken tests is launched.
 - **Each client binds and dials the data plane.** Every `iperf -c` binds its
   source to its own host's matching address (`-B <ip>`) and connects to the
   *peer's* data-plane address rather than the peer's login address. Results
@@ -456,7 +457,11 @@ matches `eth10`. Check a pattern on a host with
   wrong way then fails loudly rather than quietly measuring the management
   network. A host with no matching interface fails `start-servers`. Give
   `--server-bind` its own pattern when the daemons should listen on a different
-  NIC from the one the clients send from. An empty `--server-bind` is one not
+  NIC from the one the clients send from: each client then dials the peer's
+  `--server-bind` address, where its daemon listens, and still binds its
+  source to its own `--bind` address (or to none, without `--bind`). Older
+  versions had the clients dial the peer's `--bind` address, where no daemon
+  listened, so every test was refused. An empty `--server-bind` is one not
   given, and follows `--bind` too.
 - **`--server-bind any` keeps the daemons on every address.** With it,
   `start-servers` starts `iperf -p PORT -s` with no `-B`, and the clients still
