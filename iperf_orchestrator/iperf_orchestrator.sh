@@ -4367,6 +4367,21 @@ with open(out_txt, "w") as f:
             col_sums[d] = sum(vals)
     # Mbps -> GB/s (decimal): Mbps / 8000. So 8000 Mbps = 1 GB/s.
     def _gbs(mbps): return mbps / 8000.0
+    # Those sums are bandwidth only when their cells were measured at the
+    # same time: in parallel, and in an all-to-one (--single-server) run,
+    # recorded as sequential-host but with one target column. In
+    # sequential-host, sequential-pair and rolling the cells come from
+    # different rounds (or are means of probes), so the incoming totals and
+    # the fleet aggregate are left out, with a line saying why. An unknown
+    # mode (no .run_mode) keeps them.
+    _one_target = len({d for s in attempts for d in attempts[s] if d != s}) == 1
+    sums_are_bandwidth = (meta_mode not in ("sequential-host", "sequential-pair", "rolling")
+                          or _one_target)
+    if col_sums and not sums_are_bandwidth:
+        f.write(f"\nPer-host incoming totals and the fleet aggregate are left out: in "
+                f"{meta_mode} mode\n  the cells were measured at different times, so "
+                f"sums of them are not bandwidth.\n")
+        col_sums = {}
     if col_sums:
         f.write("\nPer-host incoming bandwidth "
                 "(total Mbps received, sorted high to low):\n")
@@ -4382,7 +4397,7 @@ with open(out_txt, "w") as f:
     all_flows = [mat.get(s, {}).get(d)
                  for s in src_list for d in dst_list if s != d]
     all_flows = [v for v in all_flows if v is not None]
-    if all_flows:
+    if all_flows and sums_are_bandwidth:
         sys_total = sum(all_flows)
         n_hosts = len(all_hosts)
         per_host = sys_total / n_hosts if n_hosts else 0.0

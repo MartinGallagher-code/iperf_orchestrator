@@ -269,6 +269,45 @@ EOF
     }
 }
 
+test_make_pivot_leaves_out_sums_of_cells_measured_apart() {
+    # IO-063: in sequential-pair (and sequential-host, rolling) each cell
+    # comes from a different round, so adding them up is not bandwidth.
+    # The incoming totals and the fleet aggregate are left out, and a
+    # line says why; parallel keeps both.
+    prep_csv
+    local pivot="$RESULTS_BASE/$IPERF_RUN_ID/iperf_pivot.txt" mode
+    for mode in sequential-pair sequential-host rolling; do
+        echo "$mode" > "$RESULTS_BASE/$IPERF_RUN_ID/.run_mode"
+        run_orch make-pivot >/dev/null 2>&1
+        assert_not_contains "$(cat "$pivot")" "total Mbps received" "$mode: incoming totals" || return 1
+        assert_not_contains "$(cat "$pivot")" "Fleet aggregate bandwidth" "$mode: fleet aggregate" || return 1
+        assert_contains "$(cat "$pivot")" "left out: in $mode mode" "$mode: say why" || return 1
+    done
+    echo parallel > "$RESULTS_BASE/$IPERF_RUN_ID/.run_mode"
+    run_orch make-pivot >/dev/null 2>&1
+    assert_contains "$(cat "$pivot")" "total Mbps received" "parallel keeps the incoming totals" || return 1
+    assert_contains "$(cat "$pivot")" "Fleet aggregate bandwidth" "parallel keeps the fleet aggregate" || return 1
+    assert_not_contains "$(cat "$pivot")" "left out" || return 1
+}
+
+test_make_pivot_keeps_the_single_server_targets_incoming_total() {
+    # IO-063: --single-server is recorded as sequential-host, but its one
+    # target column was measured at once (all -> one), so its incoming
+    # total is bandwidth and stays.
+    mkdir -p "$RESULTS_BASE/$IPERF_RUN_ID"
+    cat > "$RESULTS_BASE/$IPERF_RUN_ID/iperf_results.csv" <<EOF
+timestamp,source,target,status,protocol,duration_s,mbps,pair_a,pair_b,filename,error,test_start
+,b,a,OK,TCP,10,4000,b,a,r1,,1000
+,c,a,OK,TCP,10,3000,c,a,r2,,1000
+EOF
+    echo sequential-host > "$RESULTS_BASE/$IPERF_RUN_ID/.run_mode"
+    run_orch make-pivot >/dev/null 2>&1
+    local pivot="$RESULTS_BASE/$IPERF_RUN_ID/iperf_pivot.txt"
+    grep -qE '^  a[[:space:]]+7000\.00 Mbps' "$pivot" || {
+        echo "expected a's incoming total 7000.00" >&2; cat "$pivot" >&2; return 1; }
+    assert_not_contains "$(cat "$pivot")" "left out" || return 1
+}
+
 test_make_pivot_shows_gbs_alongside_mbps() {
     # Both Per-host incoming bandwidth and Fleet aggregate should
     # show GB/s next to Mbps. Conversion is decimal: 8000 Mbps = 1 GB/s.
@@ -456,6 +495,8 @@ run_test test_make_pivot_uses_test_start_for_overlap
 run_test test_make_pivot_header_states_the_rule_it_applies
 run_test test_make_pivot_parallel_header_comes_from_csv_not_env
 run_test test_make_pivot_duration_and_port_come_from_csv_not_env
+run_test test_make_pivot_leaves_out_sums_of_cells_measured_apart
+run_test test_make_pivot_keeps_the_single_server_targets_incoming_total
 run_test test_make_pivot_shows_gbs_alongside_mbps
 run_test test_make_pivot_source_bindings_section_when_bind_data_present
 run_test test_make_pivot_no_source_bindings_section_when_unused

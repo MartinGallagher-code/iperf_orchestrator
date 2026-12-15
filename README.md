@@ -664,6 +664,12 @@ column (`test_start`, `filename`) got a stray `\r`; `make-pivot`,
   `n/t` is a pair with no row in the CSV, so not tested (not planned, or its
   log never came back); `-(N)` is a pair with N rows, none with a number (the
   test ran and failed).
+- Under the grid, the per-host incoming totals (each column added up) and the
+  fleet aggregate (every cell added up) are bandwidth only when their cells
+  were measured at once: in `parallel`, and in a `--single-server` run, whose
+  one column is its target's. In `sequential-host`, `sequential-pair` and
+  `rolling` the cells come from different rounds, so `make-pivot` leaves both
+  out and says why. A run whose mode is not recorded keeps them.
 
 ### Heatmap reading
 - **Rows = source** (sender direction)
