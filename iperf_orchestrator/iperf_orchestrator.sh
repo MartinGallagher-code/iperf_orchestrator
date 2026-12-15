@@ -1709,7 +1709,8 @@ ANALYSIS:
                                          _sys / _user / _idle_floor per host
                              volume      iperf_gbytes per host,
                                          iperf_line_util with --overlay-line-rate,
-                                         iperf_achieved against a -b target
+                                         iperf_achieved against the -b the
+                                         run's tests asked for
                              coverage    iperf_state (TESTED / NO-DATA),
                                          iperf_coverage against the planned
                                          peers, iperf_tests per host
@@ -3215,6 +3216,7 @@ def make_blank_row(pair_a, pair_b, src, dst, base, status, error="", header=None
         "parallel_streams": h.get("parallel", ""),
         "bind_iface": h.get("bind_iface", ""),
         "bind_ip": h.get("bind_ip", ""),
+        "bandwidth": h.get("bandwidth", ""),
         "bytes_transferred": "", "bps": "", "mbps": "",
         "src_port": "", "dst_port": "",
         "pair_a": pair_a, "pair_b": pair_b,
@@ -3238,6 +3240,13 @@ for path in sorted(glob.glob(os.path.join(results_dir, "iperf_test_*.log"))):
     for line in lines:
         if line.startswith("#"):
             header.update(parse_header(line))
+            # The -b rate this test asked iperf2 for, from the command the
+            # run script recorded ('# cmd: iperf -c ... -b 2g ...'), so the
+            # row says what it was asked for: export-overlay measures
+            # iperf_achieved against it.
+            words = line.split()
+            if words[:2] == ["#", "cmd:"] and "-b" in words[:-1]:
+                header.setdefault("bandwidth", words[words.index("-b") + 1])
             continue
         if not line.strip():
             continue
@@ -3431,6 +3440,7 @@ for path in sorted(glob.glob(os.path.join(results_dir, "iperf_test_*.log"))):
             "parallel_streams": header.get("parallel", ""),
             "bind_iface": header.get("bind_iface", ""),
             "bind_ip": header.get("bind_ip", ""),
+            "bandwidth": header.get("bandwidth", ""),
             "bytes_transferred": nbytes, "bps": bps_f, "mbps": mbps,
             "src_port": src_port, "dst_port": dst_port,
             "pair_a": pair_a, "pair_b": pair_b,
@@ -3460,11 +3470,13 @@ if not rows:
 # is the epoch the generated run script stamped just before invoking
 # iperf, which is what make-pivot/make-heatmap use to tell concurrent
 # flows apart from repeated probes -- see the aggregation note there.
+# bandwidth (the test's -b rate, blank without one) comes after it, for the
+# same reason.
 cols = ["timestamp","source","target","status","protocol","duration_s",
         "parallel_streams","bind_iface","bind_ip",
         "bytes_transferred","bps","mbps",
         "src_port","dst_port","pair_a","pair_b","filename","error",
-        "test_start"]
+        "test_start","bandwidth"]
 
 with open(out_csv, "w", newline="") as f:
     w = csv.DictWriter(f, fieldnames=cols)
@@ -4748,8 +4760,10 @@ TESTS = {
         ("short", "ASYM"), ("label", "Direction asymmetry within a pair")],
     # What was asked for versus what arrived: with --bandwidth, iperf2 was
     # told to aim at a rate, and falling short of it is a finding whatever
-    # the NIC could have done. (matrix_orchestrator exports the same idea as
-    # mx_achieved, against its target pps.)
+    # the NIC could have done. The rate is the run's own, as each test's log
+    # recorded it, not whatever --bandwidth says at export time.
+    # (matrix_orchestrator exports the same idea as mx_achieved, against its
+    # target pps.)
     "achieved": [
         ("unit", "%"), ("higher", "good"), ("min", "0"), ("max", "100"),
         ("agg", "median"), ("decimals", "0"),
@@ -4948,7 +4962,7 @@ def target_mbps(spec):
         return None
 
 
-target_rate = target_mbps(bandwidth)
+target_rate = target_mbps(bandwidth)    # the export's --bandwidth, not the run's
 
 EXPECTED_PEERS = {}
 for item in peer_counts.split(","):
@@ -5019,6 +5033,10 @@ with io.open(results_csv, "r", encoding="utf-8-sig", newline="") as handle:
     # Pre-2.0 CSVs (and hand-made ones) have no status column; there, a row
     # that carries a number is a row that succeeded.
     has_status = "status" in fields
+    # The -b rate each test asked for is the run's own record (parse-csv's
+    # bandwidth column, from the test log). A CSV from before it has no such
+    # column, and there --bandwidth at export time is all there is to go on.
+    has_rate = "bandwidth" in fields
     for row in reader:
         source = (row.get("source") or "").strip()
         target = (row.get("target") or "").strip()
@@ -5027,6 +5045,7 @@ with io.open(results_csv, "r", encoding="utf-8-sig", newline="") as handle:
         status = (row.get("status") or "").strip()
         mbps = number(row.get("mbps"))
         ok = (status == "OK") if has_status else (mbps is not None)
+        rate_spec = (row.get("bandwidth") or "").strip() if has_rate else bandwidth
         rows.append({
             "source": source, "target": target, "status": status,
             "mbps": mbps if ok else None,
@@ -5044,6 +5063,8 @@ with io.open(results_csv, "r", encoding="utf-8-sig", newline="") as handle:
             "ip": (row.get("bind_ip") or "").strip(),
             "error": (row.get("error") or "").strip(),
             "log": (row.get("filename") or "").strip(),
+            "rate_spec": rate_spec,
+            "rate": target_mbps(rate_spec),
         })
 
 # --overlay-window: the last N seconds of the run only. A long rolling run
@@ -5062,6 +5083,21 @@ if window > 0:
 measured = [r for r in rows if r["ok"]]
 failed = len(rows) - len(measured)
 run_median = median([r["mbps"] for r in measured])
+
+
+def specs_of(some_rows, scored=True):
+    """The -b rates these rows asked for, each once, in first-seen order:
+    only the plain rates iperf_achieved can be scored against, unless
+    scored=False."""
+    specs = []
+    for r in some_rows:
+        if r["rate_spec"] and (r["rate"] or not scored) \
+                and r["rate_spec"] not in specs:
+            specs.append(r["rate_spec"])
+    return specs
+
+
+achieved_specs = specs_of(measured)     # what iperf_achieved is scored against
 
 
 def modal(key):
@@ -5190,7 +5226,7 @@ for row in rows:
     if line_rate:
         emit("line_util", row["source"],
              trim(row["mbps"] / line_rate * 100.0), extras[:1])
-    if target_rate:
+    if row["rate"]:
         # -b caps each of a test's -P streams, and a row is the test's SUM,
         # so what iperf2 was asked to send is the rate times the streams.
         try:
@@ -5198,7 +5234,7 @@ for row in rows:
         except ValueError:
             streams = 1
         emit("achieved", row["source"],
-             trim(row["mbps"] / (target_rate * streams) * 100.0), extras[:1])
+             trim(row["mbps"] / (row["rate"] * streams) * 100.0), extras[:1])
 
 # Asymmetry: how far apart a pair's two directions are, as a percentage of the
 # faster one. A clean link is a few percent; a duplex mismatch or a congested
@@ -5432,11 +5468,13 @@ def header_lines():
     if window > 0:
         lines.append("# window: the last %ds of the run (%d earlier test(s) "
                      "left out)" % (window, windowed))
-    if target_rate:
-        lines.append("# -b target %s = %g Mb/s per stream (iperf2 reads "
+    if achieved_specs:
+        lines.append("# -b target %s per stream (iperf2 reads "
                      "k/m/g as 10^3/10^6/10^9 and K/M/G as 2^10/2^20/2^30): "
                      "iperf_achieved is measured against it times each "
-                     "test's streams" % (bandwidth, target_rate))
+                     "test's streams"
+                     % ", ".join("%s = %g Mb/s" % (spec, target_mbps(spec))
+                                 for spec in achieved_specs))
     if line_rate:
         lines.append("# line rate %g Mb/s: throughput overlays are scaled "
                      "absolutely and iperf_line_util is included"
@@ -5513,6 +5551,29 @@ if silent:
                      "no rows at all; exported as iperf_state=NO-DATA with 0%% "
                      "coverage so they are visible rather than absent: %s\n"
                      % (len(silent), " ".join(sorted(silent)[:8])))
+
+
+# The rate a run asked for is the run's, not the export's: say so when the
+# export's own --bandwidth would have told a different story.
+def same_rate(spec):
+    if spec == bandwidth:
+        return True
+    rate = target_mbps(spec)
+    return (rate is not None and target_rate is not None
+            and abs(rate - target_rate) <= 1e-9 * target_rate)
+
+
+recorded_specs = specs_of(rows, scored=False)
+if has_rate and bandwidth and not recorded_specs:
+    sys.stderr.write("export-overlay: the run recorded no -b rate, so there "
+                     "is no iperf_achieved; --bandwidth %s is not what its "
+                     "tests asked for\n" % bandwidth)
+elif has_rate and bandwidth and not all(same_rate(spec)
+                                        for spec in recorded_specs):
+    sys.stderr.write("export-overlay: --bandwidth %s is not the -b this run "
+                     "asked iperf2 for (%s); iperf_achieved is measured "
+                     "against the run's own rate\n"
+                     % (bandwidth, ", ".join(recorded_specs)))
 if unanswered:
     sys.stderr.write("export-overlay: %d host(s) sent no test and had none "
                      "measured into them (unreachable, down, no daemon); "

@@ -625,6 +625,50 @@ test_export_overlay_reads_the_plan_bandwidth_the_way_iperf2_does() {
         "the header says what 1000M meant" || return 1
 }
 
+# The rate is the run's: the -b each test asked for, as parse-csv read it
+# from the test log into the CSV's bandwidth column. An export made later,
+# with no --bandwidth of its own, still has iperf_achieved.
+test_export_overlay_scores_a_real_run_against_its_own_rate() {
+    install_sandbox_ssh
+    write_server_list h1 h2 >/dev/null
+    PATH="$FAKE_BIN:$PATH" run_orch --start-delay 0 --duration 10 --bandwidth 2g run-tests
+    assert_status 0 "$RUN_RC" "run-tests --bandwidth 2g should succeed" || { echo "$RUN_OUT" >&2; return 1; }
+    PATH="$FAKE_BIN:$PATH" run_orch collect-results
+    assert_status 0 "$RUN_RC" "collect-results should succeed" || { echo "$RUN_OUT" >&2; return 1; }
+    run_orch parse-csv
+    assert_status 0 "$RUN_RC" "parse-csv should succeed" || { echo "$RUN_OUT" >&2; return 1; }
+    local out samples
+    out="$(env -u IPERF_BANDWIDTH bash "$ORCH" export-overlay --overlay-out - 2>/dev/null)"
+    samples="$(printf '%s\n' "$out" | samples_of)"
+    # The sandbox iperf reports 1000 Mb/s: half of the 2g each test asked for.
+    assert_contains "$samples" "iperf_achieved	h1	50	peer=h2" "scored against the run's 2g" || return 1
+    assert_contains "$samples" "iperf_achieved	h2	50	peer=h1" "both directions" || return 1
+    assert_contains "$out" "# -b target 2g = 2000 Mb/s per stream" "the header names the run's rate" || return 1
+}
+
+test_export_overlay_keeps_the_runs_rate_over_its_own_bandwidth() {
+    write_csvs
+    # The same rows, each recording the 2g rate its test asked for.
+    local csv; csv="$(RUN_DIR)/iperf_results.csv"
+    sed -i -e '1s/$/,bandwidth/' -e '2,$s/$/,2g/' "$csv"
+    local out err
+    out="$(IPERF_BANDWIDTH=1g bash "$ORCH" export-overlay --overlay-out - 2>"$TEST_TMPDIR/err")"
+    err="$(cat "$TEST_TMPDIR/err")"
+    # 1000 Mb/s of 2g is 50%; of the export's own 1g it would be 100%.
+    assert_contains "$(printf '%s\n' "$out" | samples_of)" "iperf_achieved	hostA	50	peer=hostB" \
+        "scored against the run's 2g, not the export's 1g" || return 1
+    assert_contains "$out" "# -b target 2g = 2000 Mb/s per stream" "the header names the run's rate" || return 1
+    assert_contains "$err" "--bandwidth 1g is not the -b this run asked iperf2 for (2g)" \
+        "and stderr says the two differ" || return 1
+    # A run that asked for no rate has no iperf_achieved, whatever the
+    # export's --bandwidth says -- and stderr says why.
+    sed -i -e '2,$s/,2g$/,/' "$csv"
+    out="$(IPERF_BANDWIDTH=1g bash "$ORCH" export-overlay --overlay-out - 2>"$TEST_TMPDIR/err")"
+    assert_not_contains "$out" "iperf_achieved" "no -b in the run, no iperf_achieved" || return 1
+    assert_not_contains "$out" "# -b target" "and no target in the header" || return 1
+    assert_contains "$(cat "$TEST_TMPDIR/err")" "the run recorded no -b rate" "stderr says so" || return 1
+}
+
 test_export_overlay_scores_the_rate_against_every_stream() {
     local run_dir; run_dir="$(RUN_DIR)"
     mkdir -p "$run_dir"
@@ -703,6 +747,8 @@ run_test test_export_overlay_scores_against_the_requested_rate
 run_test test_export_overlay_reads_the_rate_suffix_the_way_iperf2_does
 run_test test_export_overlay_reads_the_plan_bandwidth_the_way_iperf2_does
 run_test test_export_overlay_scores_the_rate_against_every_stream
+run_test test_export_overlay_scores_a_real_run_against_its_own_rate
+run_test test_export_overlay_keeps_the_runs_rate_over_its_own_bandwidth
 run_test test_export_overlay_namespaces_two_runs_for_comparison
 run_test test_export_overlay_window_keeps_only_recent_tests
 run_test test_export_overlay_writes_numbers_a_person_can_grep

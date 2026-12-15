@@ -337,6 +337,17 @@ does, so a run asked for `1000M` is scored against the 1048.576 Mb/s iperf2
 actually aimed at. `-b` caps each of a test's `--streams` separately, so a
 test with `-P 4 -b 1000m` was asked for 4000 Mb/s in all.
 
+The rate `iperf_achieved` is scored against is the one the run's tests asked
+for, not the `--bandwidth` in force when the export runs: `parse-csv` reads
+each test's `-b` from the command its log records (`# cmd: iperf -c ... -b 2g
+...`) into the CSV's `bandwidth` column, and `export-overlay` reads it from
+there. An export made later needs no `--bandwidth`; one given a different
+`--bandwidth` from the run's keeps the run's rate and says so on stderr, and a
+run that used no `-b` has no `iperf_achieved` whatever `--bandwidth` says (and
+stderr says that too, when one is set). A CSV written before the column existed
+has none; run `parse-csv` on that run again to add it, or the export falls back
+to its own `--bandwidth`, as it always did.
+
 #### `--bind` and `--server-bind`: testing a separate data-plane NIC
 
 Many fleets are reached over one interface — the management address in
@@ -533,6 +544,7 @@ Columns appear in this order:
 | pair_a, pair_b | the two hosts named in the log's header; `pair_a` ran the client |
 | filename, error | log file and any error text |
 | test_start | epoch seconds the run script stamped just before launching iperf; how `make-pivot` and the overlays tell concurrent flows from repeated probes |
+| bandwidth | the `-b` rate the test asked iperf2 for, as written (`2g`, `1000M`), from the `# cmd:` line of its log; empty without `--bandwidth`. `export-overlay` scores `iperf_achieved` against it |
 
 ### `cpu_summary.csv` (one row per host)
 
@@ -592,7 +604,7 @@ http://localhost:8000/?layout=floor.dc&results=iperf_overlay.tsv
 | `iperf_mbps_duplex` | host | everything that host carried at once, both directions |
 | `iperf_gbytes` | host | total data carried; bytes add over time, so this is exact in every mode |
 | `iperf_line_util` | direction | throughput as a % of the NIC's line rate (with `--overlay-line-rate`) |
-| `iperf_achieved` | direction | throughput as a % of what `-b` asked iperf2 to send: the rate read by iperf2's own suffix rule (`1000M` is 1048.576 Mb/s) times the test's streams |
+| `iperf_achieved` | direction | throughput as a % of what `-b` asked iperf2 to send: the run's own rate (the CSV's `bandwidth` column, not the export's `--bandwidth`; see **Rate units**) read by iperf2's own suffix rule (`1000M` is 1048.576 Mb/s) times the test's streams |
 | `iperf_rel_median` | direction | that direction against the run's own median, in %, credited to the sender |
 | `iperf_rel_median_in` | direction | the same score credited to the receiver, so a host that is slow to receive shows too |
 | `iperf_asymmetry` | pair | the gap between a pair's two directions, in % of the faster one |
