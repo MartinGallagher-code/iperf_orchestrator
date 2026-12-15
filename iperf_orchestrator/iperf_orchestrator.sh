@@ -3128,7 +3128,44 @@ _worker_stop_run() {
 # we spawned, so nothing lingers. Both steps are idempotent and parallel.
 _orchestrator_signal_cleanup() {
     trap - INT TERM
+    trap - EXIT
     warn "interrupted; stopping this run and the iperf servers on all hosts"
+    _orchestrator_stop_all
+    exit 130
+}
+
+# EXIT handler for all and run (IO-024), set when start-servers begins and
+# cleared once stop-servers has run: an error that ends the run in between
+# (a failed gate, the --bind check, a step of the analysis that cannot go
+# on) would otherwise leave every daemon that started listening until
+# someone ran stop. It does what the
+# signal handler does and keeps the error's exit status. Bash does not run
+# it in subshells, so a worker's own exit never sets it off; it clears
+# itself first, so an error inside it ends the clean-up, not a loop.
+_orchestrator_exit_cleanup() {
+    local rc=$?
+    trap - EXIT
+    warn "the run stopped with an error (exit status $rc); stopping this run and the iperf servers on all hosts before exiting (the files on the hosts stay)"
+    _orchestrator_stop_all
+    exit "$rc"
+}
+
+# --single-server can only be used by a sequential-host round, against a
+# host in the list. run-tests checks it once the scripts are out; all,
+# run and start check it here first, before any host is contacted, so a
+# value they cannot use starts no daemon (IO-024).
+_check_single_server() {
+    [ -n "$IPERF_SINGLE_SERVER" ] || return 0
+    [ "$1" = "sequential-host" ] \
+        || die "--single-server only applies to sequential-host mode (got $1)"
+    _validate_server_list
+    read_servers | grep -xF -- "$IPERF_SINGLE_SERVER" >/dev/null \
+        || die "--single-server: '$IPERF_SINGLE_SERVER' is not in the server list"
+}
+
+# What both handlers do: end this run's ssh jobs, then stop this run's work
+# on every host and the iperf daemons. Best effort throughout.
+_orchestrator_stop_all() {
     # First end this run's own ssh jobs (a test round still in flight).
     # A Ctrl-C at a terminal reaches them anyway, but a SIGTERM sent to
     # this process alone does not: they would run on until the round
@@ -3144,7 +3181,6 @@ _orchestrator_signal_cleanup() {
         _validate_server_list && parallel_hosts _worker_stop_run || true
     fi
     cmd_stop_servers || true
-    exit 130
 }
 
 # _check_mode VERB MODE: refuse a run mode that is none of the four (IO-023).
@@ -6514,6 +6550,7 @@ cmd_all() {
     # The pipeline ends by deleting REMOTE_DIR on every host: refuse one
     # that can never be the tool's own before anything starts (IO-004).
     _require_removable_remote_dir "${_IPERF_ORCH_VERB:-all}"
+    _check_single_server "$mode"
 
     # Stop iperf daemons across the fleet on Ctrl-C / SIGTERM.
     trap '_orchestrator_signal_cleanup' INT TERM
@@ -6553,6 +6590,9 @@ cmd_all() {
 
     cmd_check_iperf;         _all_gate check-iperf
     cmd_check_servers;       _all_gate check-servers
+    # From here until stop-servers has run, an error that ends the run
+    # stops this run and the daemons on its way out (IO-024).
+    trap '_orchestrator_exit_cleanup' EXIT
     cmd_start_servers;       _all_gate start-servers
     cmd_run_tests "$mode"   # also runs create-scripts + distribute-scripts internally
     if [ "${IPERF_DRY_RUN:-0}" = "1" ]; then
@@ -6562,6 +6602,7 @@ cmd_all() {
         cmd_process          # collect + parse-csv + parse-cpu + make-pivot + make-heatmap
     fi
     cmd_stop_servers;        _all_gate stop-servers
+    trap - EXIT
     _IPERF_ORCH_INTERNAL=1 cmd_cleanup
     _all_gate cleanup
     if [ "${IPERF_DRY_RUN:-0}" = "1" ]; then
@@ -6852,9 +6893,12 @@ cmd_start() {
     done
     [ -n "$mode" ] || mode="${IPERF_MODE:-parallel}"
     _check_mode start "$mode"
+    _check_single_server "$mode"
     cmd_start_servers
+    # start leaves its daemons up for the next verb, and so does a start
+    # that stops here: a second start uses the ones already listening.
     if [ ${#PARALLEL_FAILED[@]} -gt 0 ] && [ "$keep_going" != "1" ]; then
-        die "start-servers had ${#PARALLEL_FAILED[@]} failure(s); fix the hosts or pass --keep-going"
+        die "start-servers had ${#PARALLEL_FAILED[@]} failure(s); fix the hosts or pass --keep-going (the daemons that did start are still running; '$PROG stop' stops them)"
     fi
     cmd_run_tests "$mode"
     log "Tests done. The iperf2 daemons are still running."

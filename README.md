@@ -360,7 +360,7 @@ IPERF_DURATION=60 ./iperf-orchestrator.sh all          # env var still works
 | `IPERF_PORT` | `--port` | `5001` | iperf2 listening port |
 | `IPERF_DURATION` | `--duration`, `-d` | `10` | seconds per test |
 | `IPERF_TEST_TIMEOUT` | `--test-timeout` | `duration + 30` | hard cap per iperf -c, enforced with coreutils `timeout` on the remote host; `0` disables; otherwise it must be longer than the duration (see **Run modes**) |
-| `IPERF_SINGLE_SERVER` | `--single-server` | *(unset)* | sequential-host mode only: one all→one round against this host instead of the host-at-a-time sweep |
+| `IPERF_SINGLE_SERVER` | `--single-server` | *(unset)* | sequential-host mode only: one all→one round against this host instead of the host-at-a-time sweep; `run`, `all` and `start` refuse it with another mode, or for a host not in the list, before any host is contacted |
 | `IPERF_STREAMS` | `--streams`, `-P` | `1` | parallel TCP streams within each test (iperf2 `-P`) |
 | `IPERF_SSH_JOBS` | `--ssh-jobs`, `-j` | 4×cores, capped at 32 | max concurrent SSH/SCP fan-out (capped concurrency) |
 | `IPERF_TOTAL_TIME` | `--total-time` | `300` | rolling mode wall-time (seconds) |
@@ -512,6 +512,8 @@ Every connection uses `BatchMode=yes`, so any host still requiring a password wi
 #### `--keep-going` for `all`, `run`, `start` and `run-tests`
 
 `all --keep-going` continues past per-host failures (a single host failing `check-iperf` or `start-servers` no longer aborts the whole pipeline). Without it, the first step that records per-host failures aborts the pipeline. `run` passes the flag through to `all`, and `start --keep-going` runs the tests even when some hosts failed to start their daemon. `run-tests` stops when `distribute-scripts` (which it runs first) failed on any host; `run-tests --keep-going` runs the round on the hosts that got their script (since 2.9.0). The banner `all` and `run` open with, which the run's `orchestrator.log` keeps, names `--keep-going` only when it was given: `=== Running full pipeline (run-tests mode: parallel, --keep-going)  ===`. (2.13.2 and earlier named it on every run, given or not.)
+
+When `all` or `run` stops with an error once `start-servers` has begun (a failed step without `--keep-going`, or a stop that `--keep-going` does not go past, such as a `--bind` pattern that matches no interface on a host), it stops this run's work and the daemons on every host it can reach before it exits, and says so in a line of its own. Its exit status stays that of the error, and the files on the hosts stay. `start` leaves its daemons running when it stops at a failed step, as it does when it finishes; `stop` stops them, and a second `start` uses the ones already listening.
 
 #### Exit status
 
