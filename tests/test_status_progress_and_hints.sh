@@ -165,6 +165,45 @@ single_server=h1" "$(cat "$RESULTS_BASE/one/.run_start")" || return 1
     assert_contains "$(progress_line h3)" "DONE      1/1 tests" || return 1
 }
 
+# A rolling run has no count to reach (no /N); a host is RUNNING with its
+# count so far until its loop writes DONE (IO-061).
+test_status_reads_a_rolling_run() {
+    write_server_list h1 h2 h3 >/dev/null
+    install_progress_fake_ssh
+    record_run mode=rolling
+    progress_answer h1 '5|2026-08-19 10:00:00 START h1 rolling'
+    progress_answer h2 '3|2026-08-19 10:05:02 DONE'
+    progress_answer h3 '2|2026-08-19 10:01:00 INTERRUPTED'
+    PATH="$FAKE_BIN:$PATH" run_orch status
+    assert_status 0 "$RUN_RC" || return 1
+    assert_contains "$(progress_line h1)" "RUNNING   5 tests so far" || return 1
+    assert_contains "$(progress_line h2)" "DONE      3 tests" || return 1
+    assert_contains "$(progress_line h3)" "INTERRUPTED 2 tests" || return 1
+    assert_not_contains "$(printf '%s\n' "$RUN_OUT" | sed -n '/^Progress (run/,$p')" "/" "no expected total" || return 1
+}
+
+# Through a real rolling run (sandbox ssh): once it has ended, every host
+# is DONE, the one with no enabled peers (a blank grid row) too (IO-061).
+test_status_shows_a_finished_rolling_run_as_done() {
+    install_sandbox_ssh
+    cat > "$IPERF_SERVERS" <<'EOF'
+src\dst,h1,h2,h3
+h1,,x,
+h2,x,,
+h3,,,
+EOF
+    PATH="$FAKE_BIN:$PATH" run_orch --duration 1 --total-time 2 run-tests rolling
+    assert_status 0 "$RUN_RC" "rolling: $RUN_OUT" || return 1
+    PATH="$FAKE_BIN:$PATH" run_orch status
+    local h line
+    for h in h1 h2 h3; do
+        line=$(progress_line $h)
+        assert_contains "$line" "DONE" "$h after the run" || return 1
+        assert_not_contains "$line" "/" "$h: no expected total" || return 1
+    done
+    assert_contains "$(progress_line h3)" "DONE      0 tests" || return 1
+}
+
 test_status_progress_skipped_without_a_run() {
     # No explicit run-id and no latest symlink: nothing to probe.
     write_server_list h1 h2 >/dev/null
@@ -294,6 +333,8 @@ run_test test_status_progress_shows_expected_totals
 run_test test_status_sequential_pair_host_between_rounds_is_not_done
 run_test test_status_single_server_shows_the_target_and_one_test_per_sender
 run_test test_status_after_sequential_pair_and_single_server_runs
+run_test test_status_reads_a_rolling_run
+run_test test_status_shows_a_finished_rolling_run_as_done
 run_test test_status_progress_skipped_without_a_run
 run_test test_status_mentions_plan_file_state
 run_test test_summary_hints_flag_a_slow_outlier_pair

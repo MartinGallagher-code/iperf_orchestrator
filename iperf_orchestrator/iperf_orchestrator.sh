@@ -2161,17 +2161,18 @@ _run_log_pred() {
 #------------------------------------------------------------------------------
 # One live-progress line per host for the run named in $_PROGRESS_RUN_ID
 # (mx-style status ticker). Reads the host's own status file -- written by
-# the generated run script -- plus its per-test log count, so it works from
-# a second terminal while run-tests blocks in the first. NOT-STARTED covers
-# hosts the run never reached; the expected total (per-host directed edges
-# x host-flows) only holds for parallel/sequential modes, so it is shown
-# only when a status file exists (rolling mode has none and its log count
-# just grows). The run's mode, read by _status_once from the record
+# the generated run script, or the rolling loop -- plus its per-test log
+# count, so it works from a second terminal while run-tests blocks in the
+# first. NOT-STARTED covers hosts the run never reached; the expected
+# total (per-host directed edges x host-flows) is shown only when a status
+# file exists. The run's mode, read by _status_once from the record
 # run-tests writes as it starts (IO-074), refines the reading: a
 # sequential-pair host's status file ends in DONE after each of its
 # rounds, so it is DONE only once its count is in or the run has ended,
 # and WAITING between rounds; a --single-server sender owes host-flows
-# tests, and the target, which sends none, is shown as the target.
+# tests, and the target, which sends none, is shown as the target. A
+# rolling host has no count to reach: RUNNING with its count so far until
+# its loop writes DONE (IO-061).
 _worker_run_progress() {
     local host="$1" run="$_PROGRESS_RUN_ID" expected="${_PROGRESS_EXPECTED:-}"
     local mode="${_PROGRESS_MODE:-}" over="${_PROGRESS_OVER:-0}"
@@ -2229,7 +2230,11 @@ _worker_run_progress() {
                         printf '%-30s DONE      %s%s tests\n' "$host" "$logs" "$total"
                     fi ;;
                 '')     printf '%-30s RUNNING   %s tests so far\n' "$host" "$logs" ;;
-                *)      printf '%-30s RUNNING   %s%s tests   %s\n' "$host" "$logs" "$total" "$last" ;;
+                *)  if [ "$mode" = rolling ]; then
+                        printf '%-30s RUNNING   %s tests so far\n' "$host" "$logs"
+                    else
+                        printf '%-30s RUNNING   %s%s tests   %s\n' "$host" "$logs" "$total" "$last"
+                    fi ;;
             esac ;;
         '')
             printf '%-30s (no data)\n' "$host" ;;
@@ -2338,7 +2343,11 @@ _status_once() {
                 [ -f "$RESULTS_BASE/$prun/.run_mode" ] && ! [ "$rec" -nt "$RESULTS_BASE/$prun/.run_mode" ] \
                     && _PROGRESS_OVER=1
             fi
-            if [ -n "$_PROGRESS_TARGET" ]; then
+            if [ "$_PROGRESS_MODE" = rolling ]; then
+                # Probes until --total-time is up: no count to reach.
+                _PROGRESS_EXPECTED=""
+                _PROGRESS_EXPECTED_MAP=()
+            elif [ -n "$_PROGRESS_TARGET" ]; then
                 # One test (x host-flows) for each sender, to the target.
                 _PROGRESS_EXPECTED=$IPERF_HOST_FLOWS
                 _PROGRESS_EXPECTED_MAP=()
@@ -3320,6 +3329,11 @@ _run_rolling() {
                 BIND_ARG=\"-B \$BIND_IP\"
                 echo \"[bind] $q_src: '\$BIND_RAW' -> iface=\$BIND_IFACE ip=\$BIND_IP\"
             fi
+            # This host's status file, as the run scripts keep theirs:
+            # START now, DONE once its loop has ended, so status can tell
+            # a finished rolling run from one still going (IO-061).
+            _stf=\"iperf_run_${q_safe}_$q_rid.status\"
+            echo \"\$(date '+%F %T') START $q_src rolling\" > \"\$_stf\"
             PEERS=( $peers )
             # Same hard per-test cap as the generated run scripts: a probe
             # that wedges on a dead peer must not eat the rolling window.
@@ -3338,6 +3352,7 @@ _run_rolling() {
             if [ \${#PEERS[@]} -eq 0 ]; then
                 echo \"[rolling] $q_src: no enabled outbound pairs; sampling CPU only\"
                 wait
+                echo \"\$(date '+%F %T') DONE\" >> \"\$_stf\"
                 exit 0
             fi
             END_TIME=\$(( \$(date +%s) + $IPERF_TOTAL_TIME ))
@@ -3404,6 +3419,7 @@ _run_rolling() {
             done
             # Drain any in-flight flows before returning.
             wait
+            echo \"\$(date '+%F %T') DONE\" >> \"\$_stf\"
         " > "$hostlog" 2>&1 3>&1 &
         pids+=("$!")
     done
