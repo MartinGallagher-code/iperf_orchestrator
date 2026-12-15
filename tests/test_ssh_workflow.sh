@@ -49,7 +49,9 @@ test_check_iperf_handles_unreachable_host() {
     echo "bravo" >> "$FAKE_BIN/unreachable"
     run_with_fake_path check-iperf
     assert_status 0 "$RUN_RC" "subcommand should still complete" || return 1
-    assert_contains "$RUN_OUT" "MISSING" "should report MISSING for unreachable host" || return 1
+    # Not MISSING (IO-018): nothing was asked, so nothing is known about iperf.
+    assert_contains "$(echo "$RUN_OUT" | grep '^bravo ')" "UNREACHABLE" "should report UNREACHABLE for unreachable host" || return 1
+    assert_eq 2 "$(echo "$RUN_OUT" | grep -c INSTALLED)" "the other two hosts" || return 1
 }
 
 test_check_servers_reports_stopped_when_none_running() {

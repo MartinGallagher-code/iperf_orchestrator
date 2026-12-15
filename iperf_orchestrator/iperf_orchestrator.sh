@@ -2117,23 +2117,31 @@ _status_once() {
 #------------------------------------------------------------------------------
 _worker_check_iperf() {
     local host="$1"
-    # iperf2's binary is `iperf` (vs `iperf3`). Probe with -v and check
+    # iperf2's binary is `iperf` (vs `iperf3`). Ask the host whether it has
+    # an `iperf` at all (NO-IPERF when not), then probe it with -v and check
     # the version string says "version 2". Also probe mpstat -- if it's
     # missing the run-script falls back to /proc/stat, which works but
-    # gives only box-wide CPU (no per-core breakdown).
-    local ver mp
-    ver=$(ssh_run "$host" 'iperf -v 2>&1 | head -n1' 2>/dev/null || true)
-    mp=$(ssh_run "$host" 'command -v mpstat >/dev/null && echo yes || echo no' 2>/dev/null || echo "?")
+    # gives only box-wide CPU (no per-core breakdown). ssh's status is kept
+    # (IO-018): a host it could not reach (a refused login, no route, a
+    # time-out) is UNREACHABLE, not a host without iperf, and is not asked
+    # about mpstat.
+    local ver mp rc
+    ver=$(ssh_run "$host" 'command -v iperf >/dev/null 2>&1 || { echo NO-IPERF; exit 0; }; iperf -v 2>&1 | head -n1' 2>/dev/null)
+    rc=$?
+    mp="?"
+    [ "$rc" -eq 0 ] && mp=$(ssh_run "$host" 'command -v mpstat >/dev/null && echo yes || echo no' 2>/dev/null || echo "?")
 
     local iperf_status=""
-    if [ -n "$ver" ] && echo "$ver" | grep -qE 'iperf[[:space:]]*version[[:space:]]*2'; then
+    if [ "$rc" -ne 0 ]; then
+        iperf_status="UNREACHABLE"; ver=""
+    elif [ "$ver" = NO-IPERF ]; then
+        iperf_status="MISSING"; ver=""
+    elif echo "$ver" | grep -qE 'iperf[[:space:]]*version[[:space:]]*2'; then
         iperf_status="INSTALLED"
-    elif [ -n "$ver" ]; then
-        # Found something called iperf but it's not v2 (probably v3 with
-        # an `iperf` symlink, or some other binary).
-        iperf_status="WRONG_VERSION"
     else
-        iperf_status="MISSING"
+        # Something called iperf answered, but it's not v2 (probably v3
+        # with an `iperf` symlink, or some other binary).
+        iperf_status="WRONG_VERSION"
     fi
 
     printf "%-30s %-13s %-12s %s\n" "$host" "$iperf_status" "mpstat=$mp" "$ver"

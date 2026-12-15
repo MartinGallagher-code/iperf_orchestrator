@@ -136,7 +136,7 @@ Results in `./results/<run-id>/`:
 - **iproute2 `ip`** — only with `--bind` / `--server-bind`, which resolve their pattern against `ip -o -4 addr show`
 - ssh access from the orchestrator
 
-The script's `check-iperf` subcommand verifies both iperf2 and mpstat before you start.
+The script's `check-iperf` subcommand verifies both iperf2 and mpstat before you start. It prints one line per host: `INSTALLED` (its `iperf` is iperf2), `WRONG_VERSION` (an `iperf` that is not iperf2, usually iperf3 under iperf's name), `MISSING` (the host has no `iperf` command), or `UNREACHABLE` (ssh could not log in: refused, no route, timed out), then `mpstat=yes`, `no`, or `?` for a host not reached. The "iperf2 + mpstat" table of `status` says the same. Up to 2.13.2 a host without iperf showed as `WRONG_VERSION` (the shell's "command not found" was read as an answer) and a host ssh could not reach as `MISSING`.
 
 ### Why iperf2 and not iperf3
 iperf3's server is single-threaded and accepts only one client at a time. A full mesh of N hosts would need N iperf3 servers per host on different ports just to function, plus a port-assignment scheme, plus N times the firewall holes. iperf2's multi-threaded server handles concurrent clients on a single port — one daemon per host on port 5001 and you're done.
@@ -1066,6 +1066,10 @@ A second common surprise: `peak_total_pct` is 30% but `peak_softirq_pct` is 100%
 ## Troubleshooting
 
 **`check-iperf` says `WRONG_VERSION`.** Some distributions ship `iperf` as a symlink to `iperf3`. Verify with `iperf -v` on the host and install the actual iperf2 package (`apt install iperf` on Debian/Ubuntu, where `iperf` is iperf2 and `iperf3` is iperf3).
+
+**`check-iperf` says `MISSING`.** The host answered and has no `iperf` command on the SSH user's `PATH`. Install iperf2 there (`apt install iperf`, `dnf install iperf`), or check the `PATH` a non-interactive ssh login gets (`ssh HOST 'command -v iperf'`).
+
+**`check-iperf` says `UNREACHABLE`.** ssh itself failed for that host: the login was refused, there is no route, or it timed out, so nothing about its iperf is known. Try `ssh -o BatchMode=yes HOST true` from the orchestrator host (see **SSH key setup**).
 
 **`start-servers` says "iperf -s is not listening on port 5001".** Something else holds the port on that host: its log line says so ("listener bind failed: Address already in use"). It may be an iperf daemon someone started by hand, or one an iperf-orchestrator before 2.13.0 started, which has no pid file. Since 2.13.0 `stop-servers` stops only the daemons `start-servers` started, so stop that one by hand (`pkill -f '^iperf -p 5001 '` on the host), or pick another `--port`.
 
