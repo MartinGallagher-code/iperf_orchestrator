@@ -503,6 +503,43 @@ test_make_heatmap_title_duration_comes_from_the_csv() {
     assert_not_contains "$title" "duration=60" || return 1
 }
 
+# bare_python: a Python that sees no installed packages (-S skips
+# site-packages), so numpy and matplotlib are missing wherever this runs.
+bare_python() {
+    printf '#!/bin/sh\nexec python3 -S "$@"\n' > "$TEST_TMPDIR/bare-python"
+    chmod +x "$TEST_TMPDIR/bare-python"
+    printf '%s' "$TEST_TMPDIR/bare-python"
+}
+
+test_make_heatmap_exits_1_when_a_package_is_missing() {
+    # IO-060: a missing numpy or matplotlib is no usage error (2); it
+    # exits 1, with the same message and no PNG.
+    prep_csv
+    local py; py=$(bare_python)
+    run_orch --python "$py" make-heatmap
+    assert_status 1 "$RUN_RC" "a missing package is not a refused setting" || return 1
+    assert_contains "$RUN_OUT" "Missing Python package" || return 1
+    [ ! -f "$RESULTS_BASE/$IPERF_RUN_ID/iperf_heatmap.png" ] || {
+        echo "PNG should not exist when numpy/matplotlib are missing" >&2; return 1; }
+}
+
+test_process_exits_1_when_a_heatmap_package_is_missing() {
+    # IO-060: process ends with make-heatmap, and exits 1 with it.
+    install_fake_ssh
+    write_server_list a b >/dev/null
+    mkdir -p "$RESULTS_BASE/$IPERF_RUN_ID"
+    cat > "$RESULTS_BASE/$IPERF_RUN_ID/iperf_test_a_to_b_${IPERF_RUN_ID}.log" <<EOF
+# pair_a=a pair_b=b duration=10 port=5001 parallel=1 test_start=1700000000
+20260101120000.000,10.0.0.1,54321,10.0.0.2,5001,3,0.0-10.0,12500000000,10000000000
+EOF
+    local py; py=$(bare_python)
+    PATH="$FAKE_BIN:$PATH" run_orch --python "$py" process
+    assert_contains "$RUN_OUT" "Wrote $RESULTS_BASE/$IPERF_RUN_ID/iperf_pivot.txt" \
+        "process should get as far as the heatmap" || return 1
+    assert_contains "$RUN_OUT" "Missing Python package" || return 1
+    assert_status 1 "$RUN_RC" "process should exit 1, as make-heatmap does" || return 1
+}
+
 test_make_heatmap_missing_dependency_message() {
     # The wrapper now propagates the embedded Python's exit code, so
     # we expect a non-zero status, the dep-missing diagnostic, no PNG,
@@ -546,6 +583,8 @@ run_test test_make_heatmap_requires_csv
 run_test test_make_heatmap_produces_png_or_skips_cleanly
 run_test test_make_heatmap_title_says_partial_mesh
 run_test test_make_heatmap_title_duration_comes_from_the_csv
+run_test test_make_heatmap_exits_1_when_a_package_is_missing
+run_test test_process_exits_1_when_a_heatmap_package_is_missing
 run_test test_make_heatmap_missing_dependency_message
 
 report_tests

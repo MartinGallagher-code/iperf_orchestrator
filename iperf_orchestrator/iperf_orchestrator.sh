@@ -4480,7 +4480,7 @@ try:
     from matplotlib.colors import LinearSegmentedColormap
 except ImportError as e:
     print(f"Missing Python package: {e}. Install with: pip install matplotlib numpy", file=sys.stderr)
-    sys.exit(2)
+    sys.exit(1)
 
 mat = defaultdict(dict)
 sources, targets = set(), set()
@@ -6113,16 +6113,20 @@ PYEOF
 # process: pull results from the fleet and render the analysis artifacts.
 #   collect-results -> parse-csv -> parse-cpu -> make-pivot -> make-heatmap
 cmd_process() {
+    local rc=0
     cmd_collect_results
     cmd_parse_csv
     cmd_parse_cpu
     cmd_make_pivot
-    cmd_make_heatmap
+    # Its status is process's own (IO-060): the `if` below used to end the
+    # function with 0 when no overlay was asked for, hiding a failure.
+    cmd_make_heatmap || rc=$?
     # Opt-in: only when --overlay (or one of the --overlay-* flags, or
     # $IPERF_OVERLAY) asked for it. `export-overlay` writes it on demand.
     if [ "$IPERF_OVERLAY" = "1" ]; then
-        cmd_export_overlay
+        cmd_export_overlay || rc=$?
     fi
+    return "$rc"
 }
 
 #------------------------------------------------------------------------------
