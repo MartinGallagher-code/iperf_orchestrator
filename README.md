@@ -474,8 +474,14 @@ matches `eth10`. Check a pattern on a host with
 
 Every mode honours it, `rolling` included. Both are plan settings (`bind=` and
 `server_bind=`), so a plan written with `gen --bind PATTERN` applies it to
-every later command. A pattern can go into the plan only if it contains no
-whitespace.
+every later command. `gen` writes `server_bind=` as `--server-bind` was given
+(by the flag, the variable or the plan), and leaves it empty when it only
+follows `--bind`, so the daemons follow a later `--bind`, or `bind=` edited in
+the plan, too. An older `gen --bind PATTERN` also wrote
+`server_bind=PATTERN`, which then held the daemons on that pattern; such a
+plan keeps it when `gen` runs again, so empty `server_bind=` by hand to have
+the daemons follow `bind=`. A pattern can go into the plan only if it contains
+no whitespace.
 
 **Where it shows up.** Each host's session log (`logs/run_<host>.log`, or
 `logs/rolling_<host>.log` in rolling mode) carries a

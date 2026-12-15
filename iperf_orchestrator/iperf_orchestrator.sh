@@ -6441,7 +6441,9 @@ _gen_settings() {
     echo "# mode=$1"
     echo "# port=$IPERF_PORT duration=$IPERF_DURATION streams=$IPERF_STREAMS host_flows=$IPERF_HOST_FLOWS total_time=$IPERF_TOTAL_TIME"
     echo "# bandwidth=$IPERF_BANDWIDTH length=$IPERF_LENGTH window=$IPERF_WINDOW mss=$IPERF_MSS no_nagle=$IPERF_NO_NAGLE"
-    echo "# bind=$IPERF_BIND server_bind=$IPERF_SERVER_BIND"
+    # server_bind= as given, empty when it only follows --bind, so the
+    # daemons follow a later --bind or bind= too (shared_tools IO-040).
+    echo "# bind=$IPERF_BIND server_bind=$_SERVER_BIND_GIVEN"
     echo "# ssh_user=$SSH_USER remote_dir=$REMOTE_DIR"
     [ -z "$2" ] || echo "#$2"
 }
