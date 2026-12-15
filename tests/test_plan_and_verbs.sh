@@ -187,6 +187,78 @@ test_plans_from_gen_load_without_warnings() {
     done
 }
 
+# ---- what re-running gen keeps (IO-026) ------------------------------------
+
+# A plan from gen for h1..h4, then edited by hand: a note, a host commented
+# out, and two keys gen did not write.
+hand_edited_plan() {
+    write_server_list h1 h2 h3 h4 >/dev/null
+    run_orch gen
+    sed -i 's/^h3$/# h3  (PSU fault, back on Friday)/' iperf_plan.conf
+    printf '%s\n' '# the rack 2 hosts share a switch' '# start_delay=10 ssh_jobs=4' >> iperf_plan.conf
+}
+
+test_regen_keeps_comments_hosts_and_hand_added_keys() {
+    hand_edited_plan
+    local before; before=$(grep -v '^# [a-z_]*=' iperf_plan.conf)
+    run_orch_noenv --port 5201 gen
+    assert_status 0 "$RUN_RC" "$RUN_OUT" || return 1
+    local plan; plan=$(cat iperf_plan.conf)
+    assert_contains "$plan" "port=5201" || return 1
+    assert_contains "$plan" "# h3  (PSU fault, back on Friday)" "the commented-out host" || return 1
+    assert_contains "$plan" "# the rack 2 hosts share a switch" "the note" || return 1
+    assert_contains "$plan" "ssh_jobs=4" || return 1
+    assert_contains "$plan" "start_delay=10" || return 1
+    # Every line but the settings lines is as it was, in its order.
+    assert_eq "$before" "$(grep -v '^# [a-z_]*=' iperf_plan.conf)" "the plan's other lines" || return 1
+    # And the next command uses the keys it kept.
+    run_orch_noenv help-advanced
+    assert_contains "$RUN_OUT" "START_DELAY=10" || return 1
+    assert_contains "$RUN_OUT" "IPERF_SSH_JOBS=4" || return 1
+}
+
+# With --servers the hosts come from that list; the lines of the old plan
+# that are not carried over are named.
+test_regen_with_servers_names_what_it_drops() {
+    hand_edited_plan
+    printf 'n1\nn2\n' > "$TEST_TMPDIR/other.txt"
+    run_orch_noenv --servers "$TEST_TMPDIR/other.txt" gen
+    assert_status 0 "$RUN_RC" "$RUN_OUT" || return 1
+    assert_contains "$RUN_OUT" "WARN: gen: not carried over from the old plan iperf_plan.conf:" || return 1
+    assert_contains "$RUN_OUT" "# h3  (PSU fault, back on Friday)" || return 1
+    assert_contains "$RUN_OUT" "# the rack 2 hosts share a switch" || return 1
+    assert_contains "$RUN_OUT" "3 host line(s), replaced by the hosts in $TEST_TMPDIR/other.txt" || return 1
+    assert_contains "$(cat iperf_plan.conf)" "# ssh_jobs=4 start_delay=10" "the plan's keys are still in force" || return 1
+}
+
+# Re-run on a grid plan, gen keeps its blanked cells and its comment lines.
+test_regen_keeps_a_grids_blanked_cells_and_comments() {
+    write_server_list h1 h2 h3 >/dev/null
+    run_orch gen --grid
+    sed -i 's/^h1,,x,x$/h1,,,x/' iperf_plan.conf
+    echo "# h1 -> h2 is a known slow path" >> iperf_plan.conf
+    run_orch_noenv --duration 7 gen
+    assert_status 0 "$RUN_RC" "$RUN_OUT" || return 1
+    local plan; plan=$(cat iperf_plan.conf)
+    assert_contains "$plan" "h1,,,x" "the blanked cell" || return 1
+    assert_contains "$plan" "# h1 -> h2 is a known slow path" || return 1
+    assert_contains "$plan" "duration=7" || return 1
+}
+
+# ssh_jobs=, start_delay= and output= are written when a flag, a variable
+# or the plan set them, and not for their built-in defaults.
+test_gen_writes_the_optional_keys_only_when_set() {
+    write_server_list h1 h2 >/dev/null
+    RUN_OUT=$(env -u RESULTS_BASE bash "$ORCH" -q gen 2>&1)
+    local plan; plan=$(cat iperf_plan.conf)
+    assert_not_contains "$plan" "ssh_jobs=" || return 1
+    assert_not_contains "$plan" "start_delay=" || return 1
+    assert_not_contains "$plan" "output=" || return 1
+    rm -f iperf_plan.conf
+    RUN_OUT=$(env -u RESULTS_BASE START_DELAY=12 bash "$ORCH" -q --ssh-jobs 3 --output "$TEST_TMPDIR/out" gen 2>&1)
+    assert_contains "$(cat iperf_plan.conf)" "# ssh_jobs=3 start_delay=12 output=$TEST_TMPDIR/out" || return 1
+}
+
 # ---- the verbs (function-level, via sourced stubs) -------------------------
 
 test_start_runs_servers_then_tests_in_order() {
@@ -371,6 +443,10 @@ run_test test_plan_unknown_key_is_reported
 run_test test_plan_note_holding_a_setting_is_not_read
 run_test test_plan_key_given_twice_takes_the_later_value
 run_test test_plans_from_gen_load_without_warnings
+run_test test_regen_keeps_comments_hosts_and_hand_added_keys
+run_test test_regen_with_servers_names_what_it_drops
+run_test test_regen_keeps_a_grids_blanked_cells_and_comments
+run_test test_gen_writes_the_optional_keys_only_when_set
 run_test test_start_runs_servers_then_tests_in_order
 run_test test_start_mode_defaults_to_plan_mode
 run_test test_start_dies_when_daemons_fail_without_keep_going

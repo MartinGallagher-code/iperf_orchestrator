@@ -280,6 +280,18 @@ fi
 #------------------------------------------------------------------------------
 # Configuration (override via env vars; CLI flags below win over env vars)
 #------------------------------------------------------------------------------
+# gen writes ssh_jobs=, start_delay= and output= only when someone set them
+# (shared_tools IO-026), not for their built-in defaults: _GIVEN lists those
+# the environment or the plan set, before the defaults below fill in the
+# rest, and a flag adds its own with _flag_set.
+_GIVEN=" "
+for _v in IPERF_SSH_JOBS START_DELAY RESULTS_BASE; do
+    [ -n "${!_v:-}" ] && _GIVEN+="$_v "
+done
+unset _v
+_flag_set() { _GIVEN+="$1 "; }
+# _given VAR: true when the environment, the plan or a flag set VAR.
+_given() { case "$_GIVEN" in *" $1 "*) return 0 ;; esac; return 1; }
 # The installed command (cli.py) runs this script from site-packages and
 # passes ./results and ./servers.txt as IPERF_ORCH_DEFAULT_RESULTS_BASE and
 # IPERF_ORCH_DEFAULT_SERVERS: defaults in place of the script's directory,
@@ -435,10 +447,10 @@ while [ $# -gt 0 ]; do
         --single-server=*) IPERF_SINGLE_SERVER="${1#*=}"; shift ;;
         --streams|-P)    _flag_need "$1" "${2:-}"; IPERF_STREAMS="$2"; shift 2 ;;
         --streams=*)     IPERF_STREAMS="${1#*=}"; shift ;;
-        --ssh-jobs|-j)   _flag_need "$1" "${2:-}"; IPERF_SSH_JOBS="$2"; shift 2 ;;
-        --ssh-jobs=*)    IPERF_SSH_JOBS="${1#*=}"; shift ;;
-        --start-delay)   _flag_need "$1" "${2:-}"; START_DELAY="$2"; shift 2 ;;
-        --start-delay=*) START_DELAY="${1#*=}"; shift ;;
+        --ssh-jobs|-j)   _flag_need "$1" "${2:-}"; IPERF_SSH_JOBS="$2"; _flag_set IPERF_SSH_JOBS; shift 2 ;;
+        --ssh-jobs=*)    IPERF_SSH_JOBS="${1#*=}"; _flag_set IPERF_SSH_JOBS; shift ;;
+        --start-delay)   _flag_need "$1" "${2:-}"; START_DELAY="$2"; _flag_set START_DELAY; shift 2 ;;
+        --start-delay=*) START_DELAY="${1#*=}"; _flag_set START_DELAY; shift ;;
         --total-time)    _flag_need "$1" "${2:-}"; IPERF_TOTAL_TIME="$2"; shift 2 ;;
         --total-time=*)  IPERF_TOTAL_TIME="${1#*=}"; shift ;;
         --host-flows)    _flag_need "$1" "${2:-}"; IPERF_HOST_FLOWS="$2"; shift 2 ;;
@@ -458,9 +470,9 @@ while [ $# -gt 0 ]; do
         --server-bind=*) IPERF_SERVER_BIND="${1#*=}"; shift ;;
         --ssh-user|-u)   _flag_need "$1" "${2:-}"; SSH_USER="$2"; shift 2 ;;
         --ssh-user=*)    SSH_USER="${1#*=}"; shift ;;
-        --output|-o)     _flag_need "$1" "${2:-}"; RESULTS_BASE="$2"; shift 2 ;;
-        --output=*)      RESULTS_BASE="${1#*=}"; shift ;;
-        -o=*)            RESULTS_BASE="${1#*=}"; shift ;;
+        --output|-o)     _flag_need "$1" "${2:-}"; RESULTS_BASE="$2"; _flag_set RESULTS_BASE; shift 2 ;;
+        --output=*)      RESULTS_BASE="${1#*=}"; _flag_set RESULTS_BASE; shift ;;
+        -o=*)            RESULTS_BASE="${1#*=}"; _flag_set RESULTS_BASE; shift ;;
         --run-id)        _flag_need "$1" "${2:-}"; RUN_ID="$2"; _RUN_ID_EXPLICIT=1; shift 2 ;;
         --run-id=*)      RUN_ID="${1#*=}"; _RUN_ID_EXPLICIT=1; shift ;;
         # --plan was already consumed by the peek above (the plan must load
@@ -1709,7 +1721,9 @@ PLAN WORKFLOW (each verb reads the plan file, so flags never repeat):
                            artifact. The plan doubles as the server list;
                            CLI flags and env vars still beat its values.
                            Re-running gen preserves settings you don't
-                           override (the old plan is loaded as defaults).
+                           override (the old plan is loaded as defaults);
+                           on the plan that holds its hosts it rewrites only
+                           the settings lines and keeps every other line.
                            --grid writes the hosts as an mx-style src\dst
                            pair grid instead of a plain list: blank a cell
                            to skip that directed pair (partial mesh). All
@@ -5892,13 +5906,139 @@ cmd_all() {
 # the configuration, each verb prints what to do next.
 #==============================================================================
 
+# The parts of a plan gen writes. _gen_header: the comment block at the
+# top of a new plan.
+_gen_header() {
+    echo "# iperf-orchestrator plan v1 -- one file drives every command"
+    echo "#"
+    echo "# Hosts live below: one per line, or a src\\dst pair grid ('#'"
+    echo "# comments OK). Settings ride in the key=value tokens; edit either"
+    echo "# and just re-run. Every command reads this file (./iperf_plan.conf,"
+    echo "# or --plan FILE / \$IPERF_PLAN), so no flag needs repeating. CLI"
+    echo "# flags and env vars still win over the plan."
+    echo "#"
+}
+
+# _gen_settings MODE EXTRA: the settings lines; EXTRA (' key=value ...') is
+# a last line of the keys gen writes only when someone set them.
+_gen_settings() {
+    echo "# mode=$1"
+    echo "# port=$IPERF_PORT duration=$IPERF_DURATION streams=$IPERF_STREAMS host_flows=$IPERF_HOST_FLOWS total_time=$IPERF_TOTAL_TIME"
+    echo "# bandwidth=$IPERF_BANDWIDTH length=$IPERF_LENGTH window=$IPERF_WINDOW mss=$IPERF_MSS no_nagle=$IPERF_NO_NAGLE"
+    echo "# bind=$IPERF_BIND server_bind=$IPERF_SERVER_BIND"
+    echo "# ssh_user=$SSH_USER remote_dir=$REMOTE_DIR"
+    [ -z "$2" ] || echo "#$2"
+}
+
+# _gen_grid HOSTS: the hosts (one per line) as a src\dst pair grid, keeping
+# the blanked cells of the grid _load_pair_grid read, if any.
+_gen_grid() {
+    # mx matrix.csv shape: rows send, columns receive, a non-empty
+    # cell enables that directed pair. Blank a cell to skip it.
+    echo "#"
+    echo "# Rows send, columns receive; 'x' tests that directed pair."
+    echo "# Blank a cell to skip a direction; blank both to drop the pair."
+    local hosts_arr=() gh s d
+    while IFS= read -r gh; do [ -n "$gh" ] && hosts_arr+=("$gh"); done <<< "$1"
+    printf 'src\\dst'
+    for d in "${hosts_arr[@]}"; do printf ',%s' "$d"; done
+    printf '\n'
+    for s in "${hosts_arr[@]}"; do
+        printf '%s' "$s"
+        for d in "${hosts_arr[@]}"; do
+            if [ "$s" = "$d" ]; then
+                printf ','
+            elif [ "$_GRID_PRESENT" = "1" ] && [ -z "${PAIR_OK["$s|$d"]:-}" ]; then
+                printf ','
+            else
+                printf ',x'
+            fi
+        done
+        printf '\n'
+    done
+}
+
+# _gen_keep OLD MODE EXTRA GRID HOSTS: re-running gen on the plan that is
+# its own server list. Only the settings lines change: the new ones go
+# where the first one was (at the top, after a new header, when it had
+# none) and the rest are dropped. Every other line -- comments,
+# commented-out hosts, the hosts in their order, a grid's blanked cells --
+# stays as it was, except that GRID=1 on a plain plan puts the grid where
+# its first host line was, in place of its host lines (shared_tools IO-026).
+_gen_keep() {
+    local old="$1" line l put=0 conv=0 gput=0
+    local -a w=()
+    [ "$4" = 1 ] && [ "$_GRID_PRESENT" != 1 ] && conv=1
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            '#'*)
+                read -r -a w <<< "${line#\#}"
+                if _plan_settings_words ${w[@]+"${w[@]}"}; then
+                    if [ "$put" = 0 ]; then _gen_settings "$2" "$3"; put=1; fi
+                    continue
+                fi ;;
+        esac
+        if [ "$conv" = 1 ]; then
+            l="${line#"${line%%[![:space:]]*}"}"
+            case "$l" in
+                ''|'#'*) ;;
+                *) if [ "$gput" = 0 ]; then _gen_grid "$5"; gput=1; fi; continue ;;
+            esac
+        fi
+        printf '%s\n' "$line"
+    done < "$old"
+    [ "$put" = 1 ] || return 3
+}
+
+# _gen_not_kept OLD NEW KEEP: say which lines of the old plan OLD the new
+# one NEW does not carry over, so gen drops none without a word: its
+# comments (with --servers), the words of its settings lines whose key the
+# tool does not know, and (with --servers) its host lines.
+_gen_not_kept() {
+    local old="$1" new="$2" line l n=0 hostn=0 key
+    local -a w=() gone=()
+    local -A have=()
+    while IFS= read -r line || [ -n "$line" ]; do
+        [ -n "$line" ] && have["$line"]=1
+    done < "$new"
+    while IFS= read -r line || [ -n "$line" ]; do
+        n=$((n + 1))
+        l="${line#"${line%%[![:space:]]*}"}"
+        [ -n "$l" ] || continue
+        case "$line" in
+            '#'*)
+                read -r -a w <<< "${line#\#}"
+                if _plan_settings_words ${w[@]+"${w[@]}"}; then
+                    for l in "${w[@]}"; do
+                        key="${l%%=*}"
+                        _plan_key_var "$key" || gone+=("line $n: $key= (a key the plan does not know)")
+                    done
+                    continue
+                fi ;;
+        esac
+        [ -n "${have["$line"]+x}" ] && continue
+        case "$l" in
+            '#'*) gone+=("line $n: $(_cmt "$line")") ;;
+            *)    hostn=$((hostn + 1)) ;;
+        esac
+    done < "$old"
+    if [ "$3" != 1 ] && [ "$hostn" -gt 0 ]; then
+        gone+=("$hostn host line(s), replaced by the hosts in $(_cmt "$SERVER_LIST_FILE")")
+    fi
+    [ "${#gone[@]}" -gt 0 ] || return 0
+    local list="${gone[0]}" i
+    for ((i = 1; i < ${#gone[@]}; i++)); do list+="; ${gone[$i]}"; done
+    warn "gen: not carried over from the old plan $(_cmt "$old"): $list"
+}
+
 #------------------------------------------------------------------------------
 # gen: write the plan file -- the single artifact that drives every other
 # command. Hosts one per line, settings in '# key=value' header tokens.
 # Later invocations load it automatically (./iperf_plan.conf or --plan
 # FILE), so flags never need repeating and a run is reproducible from the
 # one file. Because an existing plan was already loaded as defaults before
-# this runs, re-running gen preserves settings you don't override.
+# this runs, re-running gen preserves settings you don't override; and
+# re-run on the plan that holds its hosts, it keeps the plan's other lines.
 cmd_gen() {
     local mode="${IPERF_MODE:-parallel}" grid=0 a
     for a in "$@"; do
@@ -5921,6 +6061,17 @@ cmd_gen() {
     case "$SSH_USER$REMOTE_DIR$IPERF_BANDWIDTH$IPERF_LENGTH$IPERF_WINDOW$IPERF_MSS$IPERF_BIND$IPERF_SERVER_BIND" in
         *[[:space:]]*) die "gen: plan values cannot contain whitespace; keep using the flag/env var for that setting" ;;
     esac
+    # ssh_jobs=, start_delay= and output= are written only when the plan,
+    # a variable or a flag set them, not for their built-in defaults.
+    local extra="" k
+    for k in ssh_jobs start_delay output; do
+        _plan_key_var "$k"
+        _given "$_PKV" || continue
+        case "${!_PKV}" in
+            *[[:space:]]*) die "gen: plan values cannot contain whitespace; keep using the flag/env var for that setting" ;;
+        esac
+        extra+=" $k=${!_PKV}"
+    done
 
     local out="${PLAN_FILE:-$PLAN_FILE_DEFAULT}"
     local hosts
@@ -5935,51 +6086,32 @@ cmd_gen() {
         esac
     fi
 
-    local tmp
+    local tmp keep=0
     tmp=$(mktemp "${TMPDIR:-/tmp}/iperf-plan-XXXXXX") || die "mktemp failed"
-    {
-        echo "# iperf-orchestrator plan v1 -- one file drives every command"
-        echo "#"
-        echo "# Hosts live below: one per line, or a src\\dst pair grid ('#'"
-        echo "# comments OK). Settings ride in the key=value tokens; edit either"
-        echo "# and just re-run. Every command reads this file (./iperf_plan.conf,"
-        echo "# or --plan FILE / \$IPERF_PLAN), so no flag needs repeating. CLI"
-        echo "# flags and env vars still win over the plan."
-        echo "#"
-        echo "# mode=$mode"
-        echo "# port=$IPERF_PORT duration=$IPERF_DURATION streams=$IPERF_STREAMS host_flows=$IPERF_HOST_FLOWS total_time=$IPERF_TOTAL_TIME"
-        echo "# bandwidth=$IPERF_BANDWIDTH length=$IPERF_LENGTH window=$IPERF_WINDOW mss=$IPERF_MSS no_nagle=$IPERF_NO_NAGLE"
-        echo "# bind=$IPERF_BIND server_bind=$IPERF_SERVER_BIND"
-        echo "# ssh_user=$SSH_USER remote_dir=$REMOTE_DIR"
-        if [ "$grid" = "1" ]; then
-            # mx matrix.csv shape: rows send, columns receive, a non-empty
-            # cell enables that directed pair. Blank a cell to skip it.
-            echo "#"
-            echo "# Rows send, columns receive; 'x' tests that directed pair."
-            echo "# Blank a cell to skip a direction; blank both to drop the pair."
-            local hosts_arr=() gh s d
-            while IFS= read -r gh; do [ -n "$gh" ] && hosts_arr+=("$gh"); done <<< "$hosts"
-            printf 'src\\dst'
-            for d in "${hosts_arr[@]}"; do printf ',%s' "$d"; done
-            printf '\n'
-            for s in "${hosts_arr[@]}"; do
-                printf '%s' "$s"
-                for d in "${hosts_arr[@]}"; do
-                    if [ "$s" = "$d" ]; then
-                        printf ','
-                    elif [ "$_GRID_PRESENT" = "1" ] && [ -z "${PAIR_OK["$s|$d"]:-}" ]; then
-                        printf ','
-                    else
-                        printf ',x'
-                    fi
-                done
-                printf '\n'
-            done
-        else
-            printf '%s\n' "$hosts"
-        fi
-    } > "$tmp"
-    [ -f "$out" ] && log "gen: overwriting existing plan $out (its settings were this invocation's defaults)"
+    # Re-run on the plan that is its own server list (no --servers): keep
+    # its other lines. Otherwise the plan is written afresh.
+    [ -f "$out" ] && [ "$SERVER_LIST_FILE" -ef "$out" ] && keep=1
+    if [ "$keep" = 1 ] && ! _gen_keep "$out" "$mode" "$extra" "$grid" "$hosts" > "$tmp"; then
+        # The plan had no settings line: a header and the settings first.
+        { _gen_header; _gen_settings "$mode" "$extra"; cat "$tmp"; } > "$tmp.new" \
+            && mv "$tmp.new" "$tmp" || { rm -f "$tmp" "$tmp.new"; die "gen: could not write $out"; }
+    elif [ "$keep" != 1 ]; then
+        {
+            _gen_header
+            _gen_settings "$mode" "$extra"
+            if [ "$grid" = "1" ]; then
+                _gen_grid "$hosts"
+            else
+                printf '%s\n' "$hosts"
+            fi
+        } > "$tmp"
+    fi
+    if [ "$keep" = 1 ]; then
+        log "gen: rewriting the settings lines of $out (its settings were this invocation's defaults; its other lines are kept)"
+    elif [ -f "$out" ]; then
+        log "gen: overwriting existing plan $out (its settings were this invocation's defaults)"
+    fi
+    [ -f "$out" ] && _gen_not_kept "$out" "$tmp" "$keep"
     mv "$tmp" "$out" || die "gen: could not write $out"
     local shape="full mesh"
     if [ "$grid" = "1" ]; then

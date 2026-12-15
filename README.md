@@ -244,10 +244,24 @@ is `CLI flag > env var > plan file > built-in default`, so a one-off
 `--duration 60` still wins without touching the plan, and re-running `gen`
 preserves any setting you don't override.
 
-Three more keys are read if you add them by hand, though `gen` does not write
-them: `ssh_jobs=`, `start_delay=` and `output=` (the results directory; it
-beats the installed command's `./results` default too). Values
-cannot contain whitespace.
+Re-running `gen` on a plan that holds its own hosts (no `--servers`) changes
+only its settings lines: the new ones go where the first one was, and every
+other line stays as it was, in its order: your comments, hosts you commented
+out (`# node06  (PSU fault)`), the hosts, and a grid's blanked cells; `--grid`
+turns a plain plan's host lines into a grid in place. With `--servers` the
+plan is written afresh from that list, and `gen` warns, naming each line of
+the old plan it did not carry over (its comments, and how many host lines
+the new list replaced). Either way a key `gen` does not know is not carried
+over, and it says so. Up to 2.13.2 `gen` wrote every plan afresh and dropped
+all of these without a word.
+
+Three more keys are read if you add them by hand: `ssh_jobs=`, `start_delay=`
+and `output=` (the results directory; it beats the installed command's
+`./results` default too). `gen` writes them, on a line of their own, when the
+plan it read, a flag or a variable set them, so re-running it keeps them; it
+leaves them out when they are only the built-in defaults (up to 2.13.2 it
+never wrote them, so re-running it lost them). Values cannot contain
+whitespace.
 
 **When a plan is loaded.** Every command loads `./iperf_plan.conf` from the
 current directory whenever that file exists, unless `--plan FILE` or
