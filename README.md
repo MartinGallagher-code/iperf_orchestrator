@@ -546,6 +546,14 @@ Columns appear in this order:
 | test_start | epoch seconds the run script stamped just before launching iperf; how `make-pivot` and the overlays tell concurrent flows from repeated probes |
 | bandwidth | the `-b` rate the test asked iperf2 for, as written (`2g`, `1000M`), from the `# cmd:` line of its log; empty without `--bandwidth`. `export-overlay` scores `iperf_achieved` against it |
 
+A row for a test that failed (`NO_SUMMARY`, `DIRECTION_MISSING`) carries
+what its log's header says, as an `OK` row does: `duration_s`,
+`parallel_streams`, `bind_iface`, `bind_ip` and `test_start`, so a refused or
+timed-out test can be placed in time. 2.13.2 and earlier left them empty on a
+`NO_SUMMARY` row, and `test_start` on a `DIRECTION_MISSING` row. Only
+`NO_HEADER` and `READ_ERROR` rows, whose log has no header to read, leave them
+empty.
+
 ### `cpu_summary.csv` (one row per host)
 
 | Column | Meaning |
@@ -815,9 +823,13 @@ start:
 ./iperf-orchestrator.sh export-overlay --overlay-window 600   # the last 10 minutes
 ```
 
-Rows with no `test_start` cannot be placed in time, so they are kept rather
-than dropped, and the file header records the window and how many earlier
-tests it left out.
+Failed tests carry their `test_start` too, so the window leaves out an old
+failure as it does an old measurement, and a host's `iperf_ok_pct` and `FAIL`
+samples describe the window, not the whole run. Rows with no `test_start` (a
+log with no header, or a failure in a CSV written by 2.13.2 or earlier, where
+failures had none) cannot be placed in time, so they are kept rather than
+dropped. The file header records the window and how many earlier tests it left
+out.
 
 ### Export options
 

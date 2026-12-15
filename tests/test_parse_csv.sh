@@ -158,6 +158,39 @@ EOF
     }
 }
 
+# IO-049: a failed test's row keeps what its header says: the duration,
+# streams, bind and test_start, so it can be placed in time.
+test_parse_csv_no_summary_row_keeps_the_header_fields() {
+    local rd; rd=$(prep_results_dir)
+    cat > "$rd/iperf_test_x_to_y_${IPERF_RUN_ID}.log" <<'EOF'
+# pair_a=x pair_b=y conn_ip=y duration=10 port=5001 parallel=2 full_duplex=0 bind_iface=bond0 bind_ip=10.10.5.41 test_start=1700000000
+connect failed: Connection refused
+EOF
+    run_orch parse-csv
+    assert_status 0 "$RUN_RC" "parse-csv: $RUN_OUT" || return 1
+    local csv="$rd/iperf_results.csv"
+    assert_eq "NO_SUMMARY" "$(csv_cell "$csv" x y status)" "status" || return 1
+    assert_eq "10" "$(csv_cell "$csv" x y duration_s)" "duration_s from the header" || return 1
+    assert_eq "2" "$(csv_cell "$csv" x y parallel_streams)" "parallel_streams from the header" || return 1
+    assert_eq "bond0" "$(csv_cell "$csv" x y bind_iface)" "bind_iface from the header" || return 1
+    assert_eq "10.10.5.41" "$(csv_cell "$csv" x y bind_ip)" "bind_ip from the header" || return 1
+    assert_eq "1700000000" "$(csv_cell "$csv" x y test_start)" "test_start from the header" || return 1
+}
+
+# IO-049: a DIRECTION_MISSING row carries test_start too.
+test_parse_csv_direction_missing_row_keeps_test_start() {
+    local rd; rd=$(prep_results_dir)
+    cat > "$rd/iperf_test_a_to_b_${IPERF_RUN_ID}.log" <<'EOF'
+# pair_a=a pair_b=b duration=10 port=5001 parallel=1 test_start=1700000000
+20260101120000.000,10.0.0.1,54321,10.0.0.2,5001,3,0.0-10.0,1250000000,1000000000
+EOF
+    run_orch parse-csv
+    assert_status 0 "$RUN_RC" "parse-csv: $RUN_OUT" || return 1
+    local csv="$rd/iperf_results.csv"
+    assert_eq "DIRECTION_MISSING" "$(csv_cell "$csv" b a status)" "the reverse direction is missing" || return 1
+    assert_eq "1700000000" "$(csv_cell "$csv" b a test_start)" "test_start from the header" || return 1
+}
+
 test_parse_csv_non_default_port_still_detects_directions() {
     local rd; rd=$(prep_results_dir)
     # Listening on 7777 instead of 5001.
@@ -219,6 +252,8 @@ run_test test_parse_csv_handles_multiple_logs
 run_test test_parse_csv_missing_header_marks_no_header
 run_test test_parse_csv_missing_summary_marks_no_summary
 run_test test_parse_csv_propagates_iperf_error_text
+run_test test_parse_csv_no_summary_row_keeps_the_header_fields
+run_test test_parse_csv_direction_missing_row_keeps_test_start
 run_test test_parse_csv_non_default_port_still_detects_directions
 run_test test_parse_csv_skips_per_stream_lines_with_parallel_streams
 test_parse_csv_filters_by_active_server_list() {

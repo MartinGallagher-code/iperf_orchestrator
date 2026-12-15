@@ -3222,6 +3222,7 @@ def make_blank_row(pair_a, pair_b, src, dst, base, status, error="", header=None
         "src_port": "", "dst_port": "",
         "pair_a": pair_a, "pair_b": pair_b,
         "filename": base, "error": error,
+        "test_start": h.get("test_start", ""),
     }
 
 rows = []
@@ -3300,13 +3301,17 @@ for path in sorted(glob.glob(os.path.join(results_dir, "iperf_test_*.log"))):
 
     summaries = find_summary_rows(csv_lines, duration)
     if not summaries:
+        # The header still says what the test was asked to do and when it
+        # started, so a failure can be placed in time (IO-049).
         rows.append(make_blank_row(pair_a, pair_b, pair_a, pair_b, base,
                                    "NO_SUMMARY",
-                                   err_text or "No full-duration summary line found"))
+                                   err_text or "No full-duration summary line found",
+                                   header))
         if full_duplex:
             rows.append(make_blank_row(pair_a, pair_b, pair_b, pair_a, base,
                                        "NO_SUMMARY",
-                                       err_text or "No full-duration summary line found"))
+                                       err_text or "No full-duration summary line found",
+                                       header))
         continue
 
     # Direction detection. In --full-duplex CSV iperf2 emits, per

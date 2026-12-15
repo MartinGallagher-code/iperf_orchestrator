@@ -750,6 +750,34 @@ test_export_overlay_window_keeps_only_recent_tests() {
         "window: the last 25s" "and the header says so" || return 1
 }
 
+# IO-049: a failed test's row now carries its log's test_start, so the
+# window leaves out an old failure as it does an old measurement. Before,
+# the row had no start, the window kept it, and every refused probe of a
+# long run counted against a host's last N seconds.
+test_export_overlay_window_leaves_out_old_failures() {
+    local run_dir; run_dir="$(RUN_DIR)"
+    mkdir -p "$run_dir"
+    cat > "$run_dir/iperf_test_hostA_to_hostB_1_${IPERF_RUN_ID}.log" <<EOF
+# pair_a=hostA pair_b=hostB conn_ip=hostB run_id=${IPERF_RUN_ID} duration=10 port=5001 parallel=1 full_duplex=0 bind_iface= bind_ip= test_start=1767272400
+20260101130000.000,10.0.0.1,54321,10.0.0.2,5001,3,0.0-10.0,1250000000,1000000000
+EOF
+    cat > "$run_dir/iperf_test_hostB_to_hostA_2_${IPERF_RUN_ID}.log" <<EOF
+# pair_a=hostB pair_b=hostA conn_ip=hostA run_id=${IPERF_RUN_ID} duration=10 port=5001 parallel=1 full_duplex=0 bind_iface= bind_ip= test_start=1767268800
+# cmd: iperf -c hostA -p 5001 -t 10 -P 1 -y C
+connect failed: Connection refused
+# exit_status: 1
+EOF
+    run_orch parse-csv
+    assert_status 0 "$RUN_RC" "parse-csv: $RUN_OUT" || return 1
+    local whole windowed
+    whole=$(bash "$ORCH" export-overlay --overlay-out - 2>/dev/null | samples_of)
+    assert_contains "$whole" "iperf_status	hostB	FAIL" "the whole run has the refusal" || return 1
+    windowed=$(bash "$ORCH" export-overlay --overlay-out - --overlay-window 60 2>/dev/null | samples_of)
+    assert_contains "$windowed" "iperf_status	hostA	OK" "the window keeps the recent test" || return 1
+    assert_not_contains "$windowed" "iperf_status	hostB	FAIL" \
+        "a refusal an hour before the window is left out" || return 1
+}
+
 test_export_overlay_writes_numbers_a_person_can_grep() {
     write_csvs
     local samples exponents
@@ -787,6 +815,7 @@ run_test test_export_overlay_scores_a_real_run_against_its_own_rate
 run_test test_export_overlay_keeps_the_runs_rate_over_its_own_bandwidth
 run_test test_export_overlay_namespaces_two_runs_for_comparison
 run_test test_export_overlay_window_keeps_only_recent_tests
+run_test test_export_overlay_window_leaves_out_old_failures
 run_test test_export_overlay_writes_numbers_a_person_can_grep
 run_test test_export_overlay_keeps_the_cpu_detail_the_csv_carries
 run_test test_export_overlay_metadata_pins_percentages_to_a_real_scale
