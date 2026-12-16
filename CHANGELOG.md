@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.6.1] - 2026-12-15
+
+Docs only; the tool is unchanged (shared_tools ticket IO-076).
+
+### Added
+
+- **A contributor licence agreement.** iperf-orchestrator is
+  GPL-3.0-or-later and may also be offered under commercial licences, so
+  every pull request now needs its author's agreement to `CLA.md`, which
+  lets a contribution be offered both ways; contributors keep their
+  copyright. `CLA.md` is shared_tools' `templates/CLA.md`, unchanged. A new
+  `CONTRIBUTING.md` says how to agree, and how a change is made here; a
+  pull request template carries the line that agrees; README has a
+  *Contributing* section (on the docs site's *Development* page). The sdist
+  ships `CLA.md` and `CONTRIBUTING.md` beside `LICENSE` and the README.
+
 ## [3.6.0] - 2026-12-15
 
 A run's daemons, interrupts, report and exit status, fixed (shared_tools

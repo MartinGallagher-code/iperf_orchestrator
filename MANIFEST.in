@@ -1,4 +1,6 @@
 include LICENSE
+include CLA.md
+include CONTRIBUTING.md
 include README.md
 include SUMMARY.md
 include REUSE.toml
