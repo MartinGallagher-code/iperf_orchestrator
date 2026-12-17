@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.6.2] - 2026-12-17
+
+Docs only; the tool is unchanged (shared_tools ticket ST-049).
+
+### Changed
+
+- **`CLAUDE.md` no longer links the owner's ticket board.** The board is
+  private, and only public things are linked from this repository; the
+  line that linked it now says so instead.
+
 ## [3.6.1] - 2026-12-15
 
 Docs only; the tool is unchanged (shared_tools ticket IO-076).
