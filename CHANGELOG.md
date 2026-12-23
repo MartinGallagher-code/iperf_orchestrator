@@ -4,6 +4,31 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.6.3] - 2026-12-23
+
+`run` and `all` no longer delete logs they could not collect (shared_tools
+ticket IO-079).
+
+### Fixed
+
+- **A host whose results could not be collected keeps them.** `run` and
+  `all` end by deleting `REMOTE_DIR` on every host, and did so even where
+  `collect-results` had just failed (a failed scp, a full disk here), so the
+  only copy of that host's logs went. Now that host's directory is kept, and
+  so is one that hosts share; `cleanup` counts as failed there, the run
+  still exits 1, and its report says how to fetch the logs (`--run-id ID
+  process`) and remove them after (`clean --yes`). `cleanup` and `clean`
+  themselves are unchanged.
+- **`collect-results` no longer calls a failure "nothing to collect".** A
+  host whose `tar` failed or is missing, whose disk had no room for the
+  tarball, or whose `REMOTE_DIR` was refused by the ownership checks was
+  reported as empty and counted as a success. It now fails, with the host's
+  own message, and `collect-results` exits 1. A host that holds none of the
+  run's files is still no failure.
+- **Logs that could not be unpacked here are not deleted from the host.** The
+  tarball was removed on both sides whether or not its files had come out
+  whole. Both copies now stay, and the host counts as failed.
+
 ## [3.6.2] - 2026-12-17
 
 Docs only; the tool is unchanged (shared_tools ticket ST-049).
