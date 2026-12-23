@@ -50,7 +50,7 @@ PROG="${IPERF_ORCH_PROG:-$0}"
 
 # Reported by --version / the version subcommand. Keep in sync with the
 # version in pyproject.toml and iperf_orchestrator/__init__.py.
-ORCH_VERSION="3.6.2"
+ORCH_VERSION="3.6.3"
 # Copyright holder and license, mirroring the file header, LICENSE, and
 # pyproject.toml. --version prints these in the conventional GNU layout:
 # program + version on line 1 (so scripts can still parse it), then the
@@ -1571,6 +1571,10 @@ _fleet_failed() {
 # where it can, prints what it has, and then names them all in its last
 # line and exits 1.
 _STEP_FAILURES=()
+
+# The hosts the last collect-results of this process could not collect from.
+# all and run delete nothing there: their logs exist nowhere else (IO-079).
+_COLLECT_FAILED=()
 _ROUND_FAILED=()    # hosts whose part of the test round failed (run-tests)
 
 # _step_failed STEP [HOST...]: record STEP as failed, on those hosts.
@@ -2114,7 +2118,8 @@ CONVENIENCE:
     all [MODE] [--keep-going]  Run the full pipeline (doctor + start-servers +
                                run-tests + process + stop-servers + cleanup).
                                Says up front which REMOTE_DIR it will delete,
-                               and refuses one cleanup would refuse.
+                               and refuses one cleanup would refuse. A host
+                               whose results could not be collected keeps it.
                                --keep-going continues past per-host failures.
                                Exits 1 if any step failed on any host; its
                                last line then names each step and its hosts.
@@ -3760,46 +3765,62 @@ _worker_collect_results() {
     # Files to grab are scoped to this RUN_ID so we never accidentally
     # pull files from a concurrent or older run that shares $REMOTE_DIR.
     # Every value is quoted (see _shq). A tarball left over from an earlier
-    # collect is removed first, so only one built now can be fetched. After
-    # the cd the tarball is named relative to REMOTE_DIR: with a relative
-    # --remote-dir its full path would point one level too deep.
+    # collect is written over, or removed when none is built, so only one
+    # built now can be fetched. After the cd the tarball is named relative
+    # to REMOTE_DIR: with a relative --remote-dir its full path would point
+    # one level too deep.
     # The daemon log is per host and port, not per run: start-servers
     # appends to it, so it comes back whole (IO-062).
     local hs rid tr_q dlog dl_q
     dlog="$(_daemon_base "$host").log"
     _sqin_to hs "$host_safe"; _sqin_to rid "$RUN_ID"; _sqin_to dl_q "$dlog"
     _sqin_to tr_q "_results_${host_safe}_${RUN_ID}.tar.gz"
-    local rc=0
-    ssh_run "$host" "
+    # Status 3, and no other, means there was nothing to pack: everything
+    # else is a failure, so that all and run keep the host's files (IO-079).
+    # tar's status 1 is a file that changed as it was read (a daemon still
+    # writing its log); 2 and up is an archive that is not whole.
+    local rc=0 rerr
+    rerr=$(ssh_run "$host" "
         $(_remote_dir_guard "$host")
-        cd $(_shq "$REMOTE_DIR") 2>/dev/null || exit 1
-        rm -f '$tr_q'
+        [ -e \"\$_iod\" ] || exit 3
+        cd $(_shq "$REMOTE_DIR") || exit 4
         listfile='_iperf_files_${hs}_${rid}.list'
         $(_run_log_pred)
+        : > \"\$listfile\" || exit 4
+        _ion=0
         {
             for _iof in iperf_test_*.log; do
-                [ -f \"\$_iof\" ] && _iorunlog \"\$_iof\" && printf '%s\\n' \"\$_iof\"
+                [ -f \"\$_iof\" ] && _iorunlog \"\$_iof\" && _ion=\$((_ion + 1)) && printf '%s\\n' \"\$_iof\"
             done
-            ls '$dl_q' 2>/dev/null || true
-            ls 'iperf_run_${hs}_${rid}.status' 2>/dev/null || true
-            ls 'cpu_${hs}_${rid}.log' 2>/dev/null || true
+            for _iof in '$dl_q' 'iperf_run_${hs}_${rid}.status' 'cpu_${hs}_${rid}.log'; do
+                [ -f \"\$_iof\" ] && _ion=\$((_ion + 1)) && printf '%s\\n' \"\$_iof\"
+            done
         } > \"\$listfile\"
-        if [ -s \"\$listfile\" ]; then
-            tar -czf '$tr_q' -T \"\$listfile\"
+        if [ \"\$_ion\" -eq 0 ]; then rm -f \"\$listfile\" '$tr_q'; exit 3; fi
+        if [ \"\$(wc -l < \"\$listfile\")\" -ne \"\$_ion\" ]; then
+            rm -f \"\$listfile\" '$tr_q'; echo 'could not write the list of files to pack (disk full?)' >&2; exit 4
         fi
+        tar -czf '$tr_q' -T \"\$listfile\"; _iorc=\$?
         rm -f \"\$listfile\"
-        test -f '$tr_q'
-    " 2>/dev/null || rc=$?
+        if [ \"\$_iorc\" -gt 1 ] || [ ! -f '$tr_q' ]; then
+            rm -f '$tr_q'; echo \"tar failed (exit \$_iorc)\" >&2; exit 4
+        fi
+        exit 0
+    " 2>&1 >/dev/null) || rc=$?
     if [ "$rc" -ne 0 ]; then
         # ssh exits 255 when it could not reach the host at all: that host
         # failed, and collect-results says so in its exit status (IO-008).
-        # Any other status is the remote side finding nothing to pack.
         if [ "$rc" -eq 255 ]; then
             warn "  $host: could not connect (ssh exit 255); nothing collected"
             return 1
         fi
-        warn "  $host: nothing to collect (empty REMOTE_DIR or tar failed)"
-        return 0  # empty is normal for the lex-last host; not a failure
+        if [ "$rc" -eq 3 ]; then
+            warn "  $host: nothing to collect (none of this run's files in REMOTE_DIR)"
+            return 0  # empty is normal for the lex-last host; not a failure
+        fi
+        [ -z "$rerr" ] || printf '%s\n' "$rerr" >&2
+        warn "  $host: could not pack its results (exit $rc); nothing collected"
+        return 1
     fi
 
     if ! scp_from "$host" "$tarball_remote" "$tarball_local"; then
@@ -3807,18 +3828,23 @@ _worker_collect_results() {
         return 1
     fi
 
-    # Don't gate on tar's exit code -- it returns 1 on harmless warnings
-    # (e.g. clock skew between hosts producing future-dated timestamps)
-    # but the files are still extracted. Surface any tar output verbatim.
+    # Don't fail on tar's exit code 1 -- it returns that on harmless
+    # warnings (e.g. clock skew between hosts producing future-dated
+    # timestamps) but the files are still extracted. 2 and up means they
+    # were not all (this disk is full, a cut-off tarball), and then nothing
+    # is deleted, here or on the host (IO-079). Surface any tar output
+    # verbatim.
     #
     # The tarball comes from the host, so it is unpacked into a scratch
     # directory first, and only what a run writes is moved into the
     # results: regular files named like a test log, daemon log, status or
     # cpu file. A symlink (parse-csv would read whatever it points at), a
     # directory, or a file such as iperf_pivot.txt stays behind.
-    local tarout xdir
+    local tarout tarrc=0 xdir
     xdir=$(mktemp -d "$RESULTS_DIR/.extract-XXXXXX") || { warn "  $host: mktemp failed"; return 1; }
     tarout=$(tar -xzf "$tarball_local" -C "$xdir" 2>&1)
+    tarrc=$?
+    [ "${IPERF_DRY_RUN:-0}" = "1" ] && tarrc=0    # nothing was fetched
     # A host's daemon log, status and cpu files carry its own name; test
     # logs may be any host's (on a shared REMOTE_DIR every host lists them
     # all), but only this run's: _iorunlog (IO-009). What is kept is counted
@@ -3836,7 +3862,7 @@ _worker_collect_results() {
                 _iorunlog "$xbase" && keep=1 ;;
         esac
         if [ "$keep" = 1 ] && [ -f "$xf" ] && [ ! -L "$xf" ]; then
-            mv -f -- "$xf" "$RESULTS_DIR/$xbase"
+            mv -f -- "$xf" "$RESULTS_DIR/$xbase" || { tarrc=2; continue; }
             case "$xbase" in
                 iperf_test_*) n_client=$((n_client + 1)) ;;
                 "$dlog") got_daemon=", daemon log" ;;
@@ -3848,6 +3874,11 @@ _worker_collect_results() {
         skipped=$((skipped + 1))
     done
     rm -rf -- "$xdir"
+    if [ "$tarrc" -gt 1 ]; then
+        [ -z "$tarout" ] || printf '%s\n' "$tarout" >&2
+        warn "  $host: could not unpack all of its results into $(_cmt "$RESULTS_DIR"); the tarball is kept as $(_cmt "$tarball_local"), and on the host"
+        return 1
+    fi
     [ "$skipped" -eq 0 ] \
         || warn "  $host: ignored $skipped unexpected tarball member(s); only regular log, status and cpu files are kept"
     # Say what actually came back (IO-062).
@@ -3867,6 +3898,7 @@ cmd_collect_results() {
     _validate_server_list
     log "Collecting results from all hosts -> $RESULTS_DIR (tar-batched, parallel x$IPERF_SSH_JOBS)"
     parallel_hosts _worker_collect_results
+    _COLLECT_FAILED=(${PARALLEL_FAILED[@]+"${PARALLEL_FAILED[@]}"})
 
     local total
     total=$(ls "$RESULTS_DIR"/iperf_test_*.log 2>/dev/null | wc -l)
@@ -3894,8 +3926,26 @@ cmd_stop_servers() {
 }
 
 #------------------------------------------------------------------------------
+# In all and run, a host whose results could not be collected keeps its
+# REMOTE_DIR (IO-079). So does a host that shares that directory: on a shared
+# filesystem, emptying it from one host empties it for all, and another
+# host's status or CPU file of this run in it is the sign.
 _worker_cleanup() {
-    local host="$1"
+    local host="$1" h
+    if [ "${_IPERF_ORCH_INTERNAL:-0}" = "1" ] && [ "${#_COLLECT_FAILED[@]}" -gt 0 ]; then
+        for h in "${_COLLECT_FAILED[@]}"; do
+            [ "$h" = "$host" ] || continue
+            warn "  $host: REMOTE_DIR $(_cmt "$REMOTE_DIR") kept: its results were not collected"
+            return 1
+        done
+        local hs rid hq kept
+        _sqin_to hs "$(_sanitize_host "$host")"; _sqin_to rid "$RUN_ID"; _dqin_to hq "$host"
+        kept="_iod=$(_shq "$REMOTE_DIR"); for _iof in \"\$_iod\"/iperf_run_*'_${rid}.status' \"\$_iod\"/cpu_*'_${rid}.log'; do "
+        kept+="[ -f \"\$_iof\" ] || continue; case \"\${_iof##*/}\" in 'iperf_run_${hs}_${rid}.status'|'cpu_${hs}_${rid}.log') continue ;; esac; "
+        kept+="echo \"WARN:   $hq: REMOTE_DIR \$_iod kept: other hosts share it, and the results of one were not collected\" >&2; exit 1; done; "
+        ssh_run "$host" "$kept$(_remote_dir_remove "$host")"
+        return
+    fi
     ssh_run "$host" "$(_remote_dir_remove "$host")"
 }
 
@@ -6759,6 +6809,9 @@ cmd_all() {
     trap - EXIT
     _IPERF_ORCH_INTERNAL=1 cmd_cleanup
     _all_gate cleanup
+    if [ "${#_COLLECT_FAILED[@]}" -gt 0 ]; then
+        warn "results not collected from ${#_COLLECT_FAILED[@]} host(s); what they hold is kept there. Once the cause is fixed, with the same settings: '$PROG --run-id $RUN_ID process' fetches them and analyses the run again, then '$PROG clean --yes' removes them"
+    fi
     if [ "${IPERF_DRY_RUN:-0}" = "1" ]; then
         log "=== Dry run complete: nothing ran on any host; the run scripts it wrote are in $SCRIPTS_DIR ==="
         trap - INT TERM

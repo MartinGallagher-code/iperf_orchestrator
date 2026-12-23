@@ -331,6 +331,101 @@ test_run_refuses_a_single_server_it_cannot_use_before_any_host() {
     done
 }
 
+# ---- Logs that were not collected are not deleted (IO-079) ----------------
+#
+# On 3.6.2 every one of these lost the logs: the cleanup at the end emptied
+# REMOTE_DIR on every host, whatever collect-results had done.
+
+# break_tool TOOL MATCH [STATUS]: TOOL, here on this machine, fails when its
+# arguments hold MATCH and is itself otherwise.
+break_tool() {
+    local real; real=$(PATH="$FAKE_BIN:$PATH" command -v "$1")
+    [ "$real" != "$FAKE_BIN/$1" ] || { mv "$real" "$FAKE_BIN/$1.real"; real="$FAKE_BIN/$1.real"; }
+    printf '#!/usr/bin/env bash\ncase "$*" in *%q*) exit %s ;; esac\nexec %q "$@"\n' \
+        "$2" "${3:-1}" "$real" > "$FAKE_BIN/$1"
+    chmod +x "$FAKE_BIN/$1"
+}
+mend_tool() { if [ -e "$FAKE_BIN/$1.real" ]; then mv -f "$FAKE_BIN/$1.real" "$FAKE_BIN/$1"; else rm -f "$FAKE_BIN/$1"; fi; }
+
+# logs_in DIR: how many of this run's test logs DIR holds.
+logs_in() { find "$1" -name "iperf_test_*_$IPERF_RUN_ID.log" 2>/dev/null | wc -l | tr -d ' '; }
+
+test_run_keeps_the_logs_of_a_host_it_could_not_collect_from() {
+    install_sandbox_ssh
+    write_server_list h1 h2 h3 >/dev/null
+    break_tool scp _results_h1_
+    run_with_fakes --start-delay 0 --duration 10 --remote-dir work run --keep-going
+    assert_status 1 "$RUN_RC" "run with h1's scp failing" || return 1
+    local h1; h1="$(sandbox_host_root h1)/work"
+    assert_ne 0 "$(logs_in "$h1")" "h1's logs must still be on h1" || return 1
+    [ ! -e "$(sandbox_host_root h2)/work" ] || { echo "h2 should be clean" >&2; return 1; }
+    assert_contains "$RUN_OUT" "h1: REMOTE_DIR work kept" || return 1
+    assert_contains "$RUN_OUT" "--run-id $IPERF_RUN_ID process" "how to fetch them" || return 1
+    local last; last=$(printf '%s\n' "$RUN_OUT" | tail -n 1)
+    assert_contains "$last" "collect-results (h1)" "the last line" || return 1
+    # What the message says to do works.
+    mend_tool scp
+    run_with_fakes --remote-dir work --run-id "$IPERF_RUN_ID" process
+    [ -n "$(find "$(run_dir)" -name "iperf_test_h1_to_*")" ] || { echo "h1's logs were not fetched" >&2; return 1; }
+    run_with_fakes --remote-dir work clean --yes
+    assert_status 0 "$RUN_RC" "clean" || return 1
+    [ ! -e "$h1" ] || { echo "clean left h1's directory" >&2; return 1; }
+}
+
+# One directory for every host (NFS): emptying it from h2 would take h1's
+# files with it.
+test_run_keeps_a_shared_directory_when_one_host_was_not_collected() {
+    install_sandbox_ssh
+    write_server_list h1 h2 >/dev/null
+    break_tool scp _results_h1_
+    run_with_fakes --start-delay 0 --duration 10 all --keep-going
+    assert_status 1 "$RUN_RC" "all with h1's scp failing" || return 1
+    [ -f "$REMOTE_DIR/iperf_run_h1_$IPERF_RUN_ID.status" ] || { echo "h1's files are gone" >&2; return 1; }
+    assert_contains "$RUN_OUT" "h2: REMOTE_DIR $REMOTE_DIR kept: other hosts share it" || return 1
+}
+
+test_run_keeps_the_logs_when_tar_fails_on_a_host() {
+    install_sandbox_ssh
+    write_server_list h1 h2 >/dev/null
+    cat > "$SANDBOX_BIN/tar" <<SHIM
+#!/usr/bin/env bash
+case "\$*" in *_results_h1_*) echo "tar: no space left" >&2; exit 2 ;; esac
+exec $(command -v tar) "\$@"
+SHIM
+    chmod +x "$SANDBOX_BIN/tar"
+    run_with_fakes --start-delay 0 --duration 10 --remote-dir work run --keep-going
+    assert_status 1 "$RUN_RC" "run with h1's tar failing" || return 1
+    assert_contains "$RUN_OUT" "tar: no space left" "the host's own message" || return 1
+    assert_not_contains "$RUN_OUT" "nothing to collect" || return 1
+    assert_ne 0 "$(logs_in "$(sandbox_host_root h1)/work")" "h1's logs must still be on h1" || return 1
+}
+
+# A host that cannot even write the list of files to pack (its disk is full,
+# or the directory read-only): that is not "nothing to collect". A directory
+# in the list's place, since root may write anywhere.
+test_collect_fails_when_a_host_cannot_list_its_files() {
+    install_sandbox_ssh
+    write_server_list h1 h2 >/dev/null
+    run_with_fakes --start-delay 0 --duration 10 --remote-dir work run-tests parallel
+    mkdir "$(sandbox_host_root h1)/work/_iperf_files_h1_$IPERF_RUN_ID.list"
+    run_with_fakes --remote-dir work --run-id "$IPERF_RUN_ID" collect-results
+    assert_status 1 "$RUN_RC" "collect-results" || return 1
+    assert_contains "$RUN_OUT" "h1: could not pack its results" || return 1
+    assert_not_contains "$RUN_OUT" "nothing to collect" || return 1
+}
+
+# The disk here is full: the tarball came, and its files did not come out.
+test_run_keeps_the_logs_when_they_do_not_unpack_here() {
+    install_sandbox_ssh
+    write_server_list h1 h2 >/dev/null
+    break_tool tar "-xzf $RESULTS_BASE/$IPERF_RUN_ID/_results_h1_" 2
+    run_with_fakes --start-delay 0 --duration 10 --remote-dir work run --keep-going
+    assert_status 1 "$RUN_RC" "run with h1's tarball not unpacking" || return 1
+    assert_contains "$RUN_OUT" "h1: could not unpack all of its results" || return 1
+    assert_ne 0 "$(logs_in "$(sandbox_host_root h1)/work")" "h1's logs must still be on h1" || return 1
+    [ -f "$(run_dir)/_results_h1_$IPERF_RUN_ID.tar.gz" ] || { echo "the tarball here is gone" >&2; return 1; }
+}
+
 run_test test_cmd_all_runs_full_pipeline
 run_test test_cmd_all_banner_names_keep_going_only_when_given
 run_test test_cmd_all_produces_results_csv_and_pivot
@@ -343,5 +438,10 @@ run_test test_all_stopped_at_the_start_servers_gate_stops_its_daemons
 run_test test_all_stopped_by_the_bind_check_stops_its_daemons_with_keep_going
 run_test test_all_stopped_in_process_stops_its_daemons
 run_test test_run_refuses_a_single_server_it_cannot_use_before_any_host
+run_test test_run_keeps_the_logs_of_a_host_it_could_not_collect_from
+run_test test_run_keeps_a_shared_directory_when_one_host_was_not_collected
+run_test test_run_keeps_the_logs_when_tar_fails_on_a_host
+run_test test_run_keeps_the_logs_when_they_do_not_unpack_here
+run_test test_collect_fails_when_a_host_cannot_list_its_files
 
 report_tests

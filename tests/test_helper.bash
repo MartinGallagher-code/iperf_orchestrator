@@ -217,6 +217,12 @@ n=${#args[@]}
 src="${args[0]}"
 dst="${args[$((n-1))]}"
 printf 'scp\t%s\t%s\n' "$src" "$dst" >> "$LOG"
+# A host's results tarball arrives, holding nothing: collect-results fails
+# on one that never came or cannot be read (IO-079).
+case "$dst" in
+    *@*:*) ;;
+    */_results_*.tar.gz) tar -czf "$dst" -T /dev/null ;;
+esac
 exit 0
 SHIM
     chmod +x "$FAKE_BIN/scp"
