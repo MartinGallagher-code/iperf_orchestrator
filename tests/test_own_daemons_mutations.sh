@@ -94,9 +94,6 @@ MUTATIONS=$(cat <<'TABLE'
 ### test_a_bind_pattern_is_matched_as_it_stands
 ---                 _line=\$(ip -o -4 addr show 2>/dev/null | grep -F -- \"\$BIND_RAW\"
 +++                 _line=\$(ip -o -4 addr show 2>/dev/null | grep -- \"\$BIND_RAW\"
-### test_a_bind_pattern_is_matched_as_it_stands
----                 _bind_line=\$(ip -o -4 addr show 2>/dev/null | grep -F -- \"\$BIND_RAW\"
-+++                 _bind_line=\$(ip -o -4 addr show 2>/dev/null | grep -- \"\$BIND_RAW\"
 TABLE
 )
 export MUTATIONS

@@ -266,11 +266,15 @@ SHIM
     assert_no_marker
 }
 
-# A --bind pattern is a grep regex, so a hostile one can still match an
-# interface; then it is written into the run scripts and the rolling loop.
+# A hostile --bind pattern can still match, on a host whose interface has a
+# hostile name (Linux allows this one); then it is written into the run
+# scripts and the rolling loop.
 test_hostile_bind_pattern_that_matches_stays_literal() {
     sandbox_two_hosts h1 h2
-    local pat='eth0\|$(>MARK_br)'
+    local pat='e$(>MARK_br)'
+    sed "s/ in eth0 / in '$pat' /" "$SANDBOX_BIN/ip" > "$SANDBOX_BIN/ip.new"
+    grep -qF " in '$pat' " "$SANDBOX_BIN/ip.new" || { echo "no such interface made" >&2; return 1; }
+    cat "$SANDBOX_BIN/ip.new" > "$SANDBOX_BIN/ip"
     orch --bind "$pat" --start-delay 0 --duration 1 run-tests parallel
     assert_no_marker || return 1
     assert_contains "$(iperf_argv_from h1)" "-B 10.99.0." "the pattern should still bind" || return 1
