@@ -116,8 +116,8 @@ MUTATIONS=$(cat <<'TABLE'
 ---     tarout=$(tar -xzf "$tarball_local" -C "$xdir" 2>&1)
 +++     tarout=$(tar -xzf "$tarball_local" -C "$RESULTS_DIR" 2>&1)
 ### test_collect_does_not_fetch_a_stale_tarball
----         rm -f '$tr_q'
-+++         :
+--- then rm -f \"\$listfile\" '$tr_q'; exit 3; fi
++++ then rm -f \"\$listfile\"; exit 0; fi
 ### test_create_scripts_fails_when_it_cannot_write_a_script
 ---         cat > "$script" <<EOF || die "create-scripts: could not write $script"
 +++         cat > "$script" <<EOF
@@ -248,8 +248,8 @@ MUTATIONS=$(cat <<'TABLE'
 --- rm -f --$statuses$cpus );
 +++ rm -f -- iperf_run_*_$(_bare "$RUN_ID").status$cpus );
 ### test_collect_takes_only_this_runs_logs
---- [ -f \"\$_iof\" ] && _iorunlog \"\$_iof\" && printf
-+++ [ -f \"\$_iof\" ] && printf
+--- [ -f \"\$_iof\" ] && _iorunlog \"\$_iof\" && _ion=
++++ [ -f \"\$_iof\" ] && _ion=
 ### test_collect_drops_another_runs_log_from_a_hostile_tarball
 ---                 _iorunlog "$xbase" && keep=1 ;;
 +++                 keep=1 ;;

@@ -400,6 +400,20 @@ SHIM
     assert_ne 0 "$(logs_in "$(sandbox_host_root h1)/work")" "h1's logs must still be on h1" || return 1
 }
 
+# A host that cannot even write the list of files to pack (its disk is full,
+# or the directory read-only): that is not "nothing to collect". A directory
+# in the list's place, since root may write anywhere.
+test_collect_fails_when_a_host_cannot_list_its_files() {
+    install_sandbox_ssh
+    write_server_list h1 h2 >/dev/null
+    run_with_fakes --start-delay 0 --duration 10 --remote-dir work run-tests parallel
+    mkdir "$(sandbox_host_root h1)/work/_iperf_files_h1_$IPERF_RUN_ID.list"
+    run_with_fakes --remote-dir work --run-id "$IPERF_RUN_ID" collect-results
+    assert_status 1 "$RUN_RC" "collect-results" || return 1
+    assert_contains "$RUN_OUT" "h1: could not pack its results" || return 1
+    assert_not_contains "$RUN_OUT" "nothing to collect" || return 1
+}
+
 # The disk here is full: the tarball came, and its files did not come out.
 test_run_keeps_the_logs_when_they_do_not_unpack_here() {
     install_sandbox_ssh
@@ -428,5 +442,6 @@ run_test test_run_keeps_the_logs_of_a_host_it_could_not_collect_from
 run_test test_run_keeps_a_shared_directory_when_one_host_was_not_collected
 run_test test_run_keeps_the_logs_when_tar_fails_on_a_host
 run_test test_run_keeps_the_logs_when_they_do_not_unpack_here
+run_test test_collect_fails_when_a_host_cannot_list_its_files
 
 report_tests

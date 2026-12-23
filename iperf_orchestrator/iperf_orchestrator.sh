@@ -3765,9 +3765,10 @@ _worker_collect_results() {
     # Files to grab are scoped to this RUN_ID so we never accidentally
     # pull files from a concurrent or older run that shares $REMOTE_DIR.
     # Every value is quoted (see _shq). A tarball left over from an earlier
-    # collect is removed first, so only one built now can be fetched. After
-    # the cd the tarball is named relative to REMOTE_DIR: with a relative
-    # --remote-dir its full path would point one level too deep.
+    # collect is written over, or removed when none is built, so only one
+    # built now can be fetched. After the cd the tarball is named relative
+    # to REMOTE_DIR: with a relative --remote-dir its full path would point
+    # one level too deep.
     # The daemon log is per host and port, not per run: start-servers
     # appends to it, so it comes back whole (IO-062).
     local hs rid tr_q dlog dl_q
@@ -3783,9 +3784,9 @@ _worker_collect_results() {
         $(_remote_dir_guard "$host")
         [ -e \"\$_iod\" ] || exit 3
         cd $(_shq "$REMOTE_DIR") || exit 4
-        rm -f '$tr_q'
         listfile='_iperf_files_${hs}_${rid}.list'
         $(_run_log_pred)
+        : > \"\$listfile\" || exit 4
         _ion=0
         {
             for _iof in iperf_test_*.log; do
@@ -3795,9 +3796,9 @@ _worker_collect_results() {
                 [ -f \"\$_iof\" ] && _ion=\$((_ion + 1)) && printf '%s\\n' \"\$_iof\"
             done
         } > \"\$listfile\"
-        if [ \"\$_ion\" -eq 0 ]; then rm -f \"\$listfile\"; exit 3; fi
+        if [ \"\$_ion\" -eq 0 ]; then rm -f \"\$listfile\" '$tr_q'; exit 3; fi
         if [ \"\$(wc -l < \"\$listfile\")\" -ne \"\$_ion\" ]; then
-            rm -f \"\$listfile\"; echo 'could not write the list of files to pack (disk full?)' >&2; exit 4
+            rm -f \"\$listfile\" '$tr_q'; echo 'could not write the list of files to pack (disk full?)' >&2; exit 4
         fi
         tar -czf '$tr_q' -T \"\$listfile\"; _iorc=\$?
         rm -f \"\$listfile\"
