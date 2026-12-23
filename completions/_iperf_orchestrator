@@ -29,6 +29,7 @@ _iperf_orchestrator() {
         'parse-cpu:Parse mpstat / fallback CPU samples'
         'make-pivot:Render text pivot table'
         'make-heatmap:Render heatmap PNG'
+        'process:Collect the logs, then parse-csv, parse-cpu, make-pivot, make-heatmap'
         'doctor:Probe local prerequisites'
         'results-summary:Print P50/P95/slowest pairs from CSV'
         'export-overlay:Write the run as datacenter layout viewer overlay samples'

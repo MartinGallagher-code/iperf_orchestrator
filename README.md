@@ -126,7 +126,7 @@ Results in `./results/<run-id>/`:
 ## Requirements
 
 ### On the orchestrator host (where you run the script)
-- bash 4+
+- bash 4.2+
 - ssh, scp
 - Python 3.6+ (stdlib only), plus `numpy` and `matplotlib` for the heatmap step
 - tar, gzip

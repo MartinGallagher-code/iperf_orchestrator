@@ -223,7 +223,7 @@ test_generated_script_includes_bind_resolver_and_arg() {
     grep -q 'ip -o -4 addr show' "$s" || {
         echo "missing 'ip -o -4 addr show' resolver" >&2; return 1
     }
-    grep -q 'grep -- "\$BIND_RAW"' "$s" || {
+    grep -q 'grep -F -- "\$BIND_RAW"' "$s" || {
         echo "missing grep against BIND_RAW" >&2; return 1
     }
     grep -q 'no interface matched' "$s" || {

@@ -305,6 +305,24 @@ test_clients_dial_the_server_bind_address() {
 
 # Both patterns are checked on every host before any test: one that
 # matches nothing on a host stops the run there, naming the host.
+# A pattern is text, not a regular expression (IO-080): up to 3.6.3 the dot
+# in m.x5 matched any character, and 10.97.0 an address such as 10.197.0.
+test_a_bind_pattern_is_matched_as_it_stands() {
+    sandbox_two_hosts
+    local cmd
+    for cmd in "run-tests parallel" "run-tests rolling"; do
+        # shellcheck disable=SC2086
+        orch --bind m.x5 --server-bind any --start-delay 0 --duration 1 --total-time 2 $cmd
+        assert_ne 0 "$RUN_RC" "$cmd: m.x5 must not match mlx5_0: $RUN_OUT" || return 1
+        assert_eq "" "$(cat "$SANDBOX_ROOT/iperf_clients.log" 2>/dev/null)" "$cmd: no test should have run" || return 1
+    done
+    orch --server-bind m.x5 start-servers
+    assert_ne 0 "$RUN_RC" "start-servers: m.x5 must not match mlx5_0: $RUN_OUT" || return 1
+    assert_contains "$RUN_OUT" "no interface matched 'm.x5'" || return 1
+    orch --server-bind 10.97.0. start-servers
+    assert_status 0 "$RUN_RC" "an address still matches: $RUN_OUT" || return 1
+}
+
 test_an_unmatched_server_bind_stops_the_run_before_any_test() {
     sandbox_two_hosts
     # h2 has no eth0.
@@ -482,6 +500,7 @@ OWN_TESTS=(
     test_server_bind_any_starts_the_daemons_without_b
     test_server_bind_any_as_a_plan_key_and_a_variable
     test_clients_dial_the_server_bind_address
+    test_a_bind_pattern_is_matched_as_it_stands
     test_an_unmatched_server_bind_stops_the_run_before_any_test
     test_cleanup_keeps_a_running_daemons_pid_file
     test_listening_is_checked_with_ss_on_real_sockets

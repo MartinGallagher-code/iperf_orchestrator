@@ -19,7 +19,7 @@ _iperf_orchestrator() {
         status check-iperf check-servers \
         start-servers create-scripts distribute-scripts run-tests \
         collect-results stop-servers cleanup parse-csv parse-cpu \
-        make-pivot make-heatmap doctor results-summary export-overlay \
+        make-pivot make-heatmap process doctor results-summary export-overlay \
         all help help-advanced version"
 
     local global_flags="--plan --servers -s --output -o --run-id \
