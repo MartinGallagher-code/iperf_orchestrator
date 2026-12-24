@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.6.4] - 2026-12-23
+
+Three small faults (shared_tools ticket IO-080).
+
+### Fixed
+
+- **`--bind` and `--server-bind` match their pattern as it stands.** The help
+  calls it a substring, but it went to `grep` as a regular expression, so
+  the dots of `10.0.0` matched any character and could pick another
+  interface. A pattern written as a regular expression (`eth[01]`) no longer
+  matches; name the part the interfaces share, such as `eth`.
+- **README asks for bash 4.2**, which the script needs (`declare -g`), not
+  bash 4.
+- **The bash and zsh completions offer `process`.**
+
 ## [3.6.3] - 2026-12-23
 
 `run` and `all` no longer delete logs they could not collect (shared_tools

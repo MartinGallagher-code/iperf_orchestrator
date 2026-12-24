@@ -197,6 +197,19 @@ test_zsh_completion_offers_every_long_flag() {
     }
 }
 
+# Every command the dispatcher runs (IO-080: `process` was in neither).
+test_completions_offer_every_command() {
+    local cmds c f bad=0
+    cmds=$(sed -n '/^    "")  *first_run_banner/,/^esac/p' "$ORCH" | grep -oE '^    [a-z][a-z-]*' | tr -d ' ')
+    [ "$(printf '%s\n' "$cmds" | wc -l)" -ge 28 ] || { echo "the dispatcher was not read: $cmds" >&2; return 1; }
+    for f in iperf_orchestrator.bash _iperf_orchestrator; do
+        for c in $cmds; do
+            grep -qE "(^|[ '\"])$c([ :\"]|\$)" "$REPO_ROOT/completions/$f" || { echo "$f does not offer: $c" >&2; bad=1; }
+        done
+    done
+    return "$bad"
+}
+
 # The completions answer for the command pip installs, iperf-orchestrator,
 # as well as for the script (shared_tools IO-075); 2.13.2 registered only
 # iperf_orchestrator.sh and ./iperf_orchestrator.sh.
@@ -280,6 +293,7 @@ run_test test_help_includes_setup_quickstart
 run_test test_readme_documents_every_long_flag
 run_test test_bash_completion_offers_every_long_flag
 run_test test_zsh_completion_offers_every_long_flag
+run_test test_completions_offer_every_command
 run_test test_bash_completion_registers_the_installed_command
 run_test test_zsh_completion_names_the_installed_command
 run_test test_readme_documents_every_plan_key

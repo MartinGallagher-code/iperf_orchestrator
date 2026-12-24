@@ -50,7 +50,7 @@ PROG="${IPERF_ORCH_PROG:-$0}"
 
 # Reported by --version / the version subcommand. Keep in sync with the
 # version in pyproject.toml and iperf_orchestrator/__init__.py.
-ORCH_VERSION="3.6.3"
+ORCH_VERSION="3.6.4"
 # Copyright holder and license, mirroring the file header, LICENSE, and
 # pyproject.toml. --version prints these in the conventional GNU layout:
 # program + version on line 1 (so scripts can still parse it), then the
@@ -1647,7 +1647,7 @@ _resolve_peer_bind_ips() {
             ssh_run "${hosts[$i]}" "
                 BIND_RAW=$(_shq "$pattern")
                 command -v ip >/dev/null 2>&1 || { echo NO-IP; exit 0; }
-                _line=\$(ip -o -4 addr show 2>/dev/null | grep -- \"\$BIND_RAW\" | head -n1)
+                _line=\$(ip -o -4 addr show 2>/dev/null | grep -F -- \"\$BIND_RAW\" | head -n1)
                 [ -n \"\$_line\" ] || exit 1
                 echo \"\$_line\" | awk '{print \$4}' | cut -d/ -f1
             " > "$tmpdir/$i.ip" 2>/dev/null 3> "$tmpdir/$i.trace"
@@ -1914,8 +1914,9 @@ GLOBAL FLAGS (override env vars; both --flag value and --flag=value work):
                                spaces split a value into several iperf words
     --no-nagle, -N             disable Nagle's algorithm (iperf2 -N)
     --bind, -B PATTERN         bind iperf -c to a local interface. PATTERN is
-                               substring-matched against 'ip -o -4 addr show'
-                               on each remote; the first matching line's IPv4
+                               substring-matched (as it stands: a dot is a
+                               dot) against 'ip -o -4 addr show' on each
+                               remote; the first matching line's IPv4
                                is what iperf2 -B receives. Examples:
                                  -B eth0       -B bond       -B mlx5
                                  -B 10.0.0     -B 192.168
@@ -2597,7 +2598,7 @@ BIND_FLAG=''
 if [ -n "$BIND_RAW" ]; then
     command -v ip >/dev/null 2>&1 \
         || { echo "ERROR: $_iohost: --server-bind needs the 'ip' command, which is not on this host" >&2; exit 1; }
-    _line=$(ip -o -4 addr show 2>/dev/null | grep -- "$BIND_RAW" | head -n1)
+    _line=$(ip -o -4 addr show 2>/dev/null | grep -F -- "$BIND_RAW" | head -n1)
     [ -n "$_line" ] || { echo "ERROR: $_iohost: --server-bind: no interface matched '$BIND_RAW'" >&2; exit 1; }
     _ip=$(echo "$_line" | awk '{print $4}' | cut -d/ -f1)
     BIND_FLAG="-B $_ip"
@@ -2884,7 +2885,7 @@ if [ -n "\$BIND_RAW" ] && [ "\$RECEIVE_ONLY" = 0 ]; then
         echo "ERROR: \$SOURCE: --bind needs the 'ip' command, which is not on this host" >&2
         exit 1
     }
-    _bind_line=\$(ip -o -4 addr show 2>/dev/null | grep -- "\$BIND_RAW" | head -n1)
+    _bind_line=\$(ip -o -4 addr show 2>/dev/null | grep -F -- "\$BIND_RAW" | head -n1)
     [ -n "\$_bind_line" ] || {
         echo "ERROR: \$SOURCE: no interface matched '\$BIND_RAW'" >&2
         exit 1
@@ -3521,7 +3522,7 @@ _run_rolling() {
                     echo \"ERROR: $q_src: --bind needs the 'ip' command, which is not on this host\" >&2
                     exit 1
                 }
-                _bind_line=\$(ip -o -4 addr show 2>/dev/null | grep -- \"\$BIND_RAW\" | head -n1)
+                _bind_line=\$(ip -o -4 addr show 2>/dev/null | grep -F -- \"\$BIND_RAW\" | head -n1)
                 [ -n \"\$_bind_line\" ] || {
                     echo \"ERROR: $q_src: no interface matched '\$BIND_RAW'\" >&2
                     exit 1

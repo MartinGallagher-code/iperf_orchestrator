@@ -8,7 +8,7 @@ wrapper that puts an ``iperf-orchestrator`` command on your PATH and pulls in
 the Python libraries the analysis steps need.
 """
 
-__version__ = "3.6.3"
+__version__ = "3.6.4"
 
 __all__ = ["__version__", "main"]
 
