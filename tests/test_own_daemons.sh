@@ -323,6 +323,26 @@ test_a_bind_pattern_is_matched_as_it_stands() {
     assert_status 0 "$RUN_RC" "an address still matches: $RUN_OUT" || return 1
 }
 
+# What the README says to do for an interface whose name holds the word any:
+# more of the name, or part of its address. 'an[y]', which it used to give,
+# is text too and matches nothing (IO-081).
+test_an_interface_named_any_is_matched_as_the_readme_says() {
+    sandbox_two_hosts
+    mv "$SANDBOX_BIN/ip" "$SANDBOX_BIN/ip.all"
+    cat > "$SANDBOX_BIN/ip" <<'SHIM'
+#!/usr/bin/env bash
+"$SANDBOX_BIN/ip.all" "$@" | sed 's/eth0/anycast0/g'
+SHIM
+    chmod +x "$SANDBOX_BIN/ip"
+    orch --server-bind 'an[y]' start-servers
+    assert_ne 0 "$RUN_RC" "'an[y]' matches nothing: $RUN_OUT" || return 1
+    orch --server-bind anycast start-servers
+    assert_status 0 "$RUN_RC" "more of the name: $RUN_OUT" || return 1
+    orch check-servers
+    assert_contains "$(daemon_line h1)" "-B $(sandbox_addr h1 anycast0) " "bound to anycast0" || return 1
+    orch stop-servers
+}
+
 test_an_unmatched_server_bind_stops_the_run_before_any_test() {
     sandbox_two_hosts
     # h2 has no eth0.
@@ -501,6 +521,7 @@ OWN_TESTS=(
     test_server_bind_any_as_a_plan_key_and_a_variable
     test_clients_dial_the_server_bind_address
     test_a_bind_pattern_is_matched_as_it_stands
+    test_an_interface_named_any_is_matched_as_the_readme_says
     test_an_unmatched_server_bind_stops_the_run_before_any_test
     test_cleanup_keeps_a_running_daemons_pid_file
     test_listening_is_checked_with_ss_on_real_sockets

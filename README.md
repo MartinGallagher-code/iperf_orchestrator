@@ -435,13 +435,13 @@ the traffic on the NIC you name:
 ./iperf-orchestrator.sh gen --bind mlx5        # or make it a plan setting
 ```
 
-**Matching.** On each host, PATTERN is matched with `grep` against the lines
+**Matching.** On each host, PATTERN is looked for as it stands in the lines
 of `ip -o -4 addr show`, so it can name the interface or part of its address,
-and the **first** matching line's IPv4 address is the one used. It is a basic
-regular expression rather than a literal (a `.` matches any character), and a
+and the **first** matching line's IPv4 address is the one used. It is plain
+text, not a regular expression (a `.` matches only a dot), and a
 pattern that matches more than one line silently takes the first — `eth1` also
 matches `eth10`. Check a pattern on a host with
-`ip -o -4 addr show | grep -- 'PATTERN'` before a large run.
+`ip -o -4 addr show | grep -F -- 'PATTERN'` before a large run.
 
 **What it changes.**
 
@@ -471,8 +471,8 @@ matches `eth10`. Check a pattern on a host with
   `start-servers` starts `iperf -p PORT -s` with no `-B`, and the clients still
   bind and dial as `--bind` says. It works the same as `IPERF_SERVER_BIND=any`
   and as `server_bind=any` in the plan. `any` is never matched as a pattern: to
-  match an interface whose name holds `any`, write the pattern another way,
-  such as `'an[y]'`.
+  match an interface whose name holds `any`, give more of the name
+  (`anycast`) or part of its address (`10.20.0`).
 - **Everything else stays on the login address.** SSH, `scp`, `status`,
   `collect-results` and `cleanup` are unaffected; only iperf traffic moves.
 
