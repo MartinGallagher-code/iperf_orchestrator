@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.6.5] - 2026-12-30
+
+The README describes `--bind` as it has worked since 3.6.4 (shared_tools
+ticket IO-081).
+
+### Fixed
+
+- **The README still called a `--bind` pattern a regular expression**, and
+  said to match an interface whose name holds `any` with `'an[y]'`, which has
+  matched nothing since 3.6.4. A pattern is plain text: give more of the name,
+  or part of the address.
+
 ## [3.6.4] - 2026-12-23
 
 Three small faults (shared_tools ticket IO-080).
